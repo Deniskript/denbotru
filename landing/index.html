@@ -1,0 +1,772 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Crypto AI Trader — AI-аналитика криптовалют</title>
+    <meta name="description" content="Умный AI-ассистент для торговли криптовалютой. Анализ рынка, сигналы и автоматическая торговля.">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+    <style>
+        :root {
+            --bg-primary: #0a0a1a;
+            --bg-secondary: #12122a;
+            --accent: #F59E0B;
+            --accent-light: #FBBF24;
+            --text-primary: #ffffff;
+            --text-secondary: rgba(255,255,255,0.7);
+            --text-muted: rgba(255,255,255,0.5);
+            --green: #10B981;
+            --red: #EF4444;
+            --card-bg: rgba(255,255,255,0.05);
+            --border: rgba(255,255,255,0.1);
+        }
+        
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        
+        body {
+            font-family: 'Inter', -apple-system, sans-serif;
+            background: var(--bg-primary);
+            color: var(--text-primary);
+            line-height: 1.6;
+            overflow-x: hidden;
+        }
+        
+        /* === HERO === */
+        .hero {
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            padding: 40px 20px;
+            position: relative;
+            background: 
+                radial-gradient(ellipse at 50% 0%, rgba(245,158,11,0.15) 0%, transparent 60%),
+                radial-gradient(ellipse at 80% 50%, rgba(59,130,246,0.1) 0%, transparent 50%),
+                linear-gradient(135deg, var(--bg-primary) 0%, var(--bg-secondary) 100%);
+        }
+        
+        .hero::before {
+            content: '';
+            position: absolute;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background: url("data:image/svg+xml,%3Csvg width='60' height='60' viewBox='0 0 60 60' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='none' fill-rule='evenodd'%3E%3Cg fill='%23ffffff' fill-opacity='0.02'%3E%3Cpath d='M36 34v-4h-2v4h-4v2h4v4h2v-4h4v-2h-4zm0-30V0h-2v4h-4v2h4v4h2V6h4V4h-4zM6 34v-4H4v4H0v2h4v4h2v-4h4v-2H6zM6 4V0H4v4H0v2h4v4h2V6h4V4H6z'/%3E%3C/g%3E%3C/g%3E%3C/svg%3E");
+            pointer-events: none;
+        }
+        
+        .logo-container {
+            margin-bottom: 24px;
+        }
+        
+        .logo {
+            font-size: 80px;
+            animation: float 3s ease-in-out infinite;
+        }
+        
+        @keyframes float {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+        
+        .hero h1 {
+            font-size: clamp(36px, 6vw, 64px);
+            font-weight: 900;
+            margin-bottom: 16px;
+            background: linear-gradient(135deg, var(--accent) 0%, var(--accent-light) 50%, var(--text-primary) 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            background-clip: text;
+        }
+        
+        .hero p {
+            font-size: 18px;
+            color: var(--text-secondary);
+            max-width: 600px;
+            margin-bottom: 32px;
+        }
+        
+        .hero-buttons {
+            display: flex;
+            gap: 16px;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        
+        .btn {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            padding: 16px 32px;
+            border-radius: 12px;
+            font-weight: 700;
+            font-size: 16px;
+            text-decoration: none;
+            transition: all 0.3s ease;
+            border: none;
+            cursor: pointer;
+        }
+        
+        .btn-primary {
+            background: linear-gradient(135deg, var(--accent) 0%, var(--accent-light) 100%);
+            color: #000;
+            box-shadow: 0 4px 20px rgba(245,158,11,0.3);
+        }
+        
+        .btn-primary:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 8px 30px rgba(245,158,11,0.4);
+        }
+        
+        .btn-secondary {
+            background: var(--card-bg);
+            color: var(--text-primary);
+            border: 1px solid var(--border);
+        }
+        
+        .btn-secondary:hover {
+            background: rgba(255,255,255,0.1);
+            border-color: var(--accent);
+        }
+        
+        /* === STATS BAR === */
+        .stats-bar {
+            display: flex;
+            gap: 40px;
+            margin-top: 60px;
+            padding: 24px 40px;
+            background: var(--card-bg);
+            border-radius: 16px;
+            border: 1px solid var(--border);
+        }
+        
+        .stat-item {
+            text-align: center;
+        }
+        
+        .stat-value {
+            font-size: 28px;
+            font-weight: 800;
+            color: var(--accent);
+        }
+        
+        .stat-label {
+            font-size: 14px;
+            color: var(--text-muted);
+        }
+        
+        /* === FEATURES === */
+        .features {
+            padding: 100px 20px;
+            background: var(--bg-secondary);
+        }
+        
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+        }
+        
+        .section-title {
+            text-align: center;
+            margin-bottom: 60px;
+        }
+        
+        .section-title h2 {
+            font-size: 36px;
+            font-weight: 800;
+            margin-bottom: 16px;
+        }
+        
+        .section-title p {
+            color: var(--text-secondary);
+            max-width: 600px;
+            margin: 0 auto;
+        }
+        
+        .features-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 24px;
+        }
+        
+        .feature-card {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 32px;
+            transition: all 0.3s ease;
+        }
+        
+        .feature-card:hover {
+            transform: translateY(-5px);
+            border-color: var(--accent);
+            box-shadow: 0 10px 40px rgba(245,158,11,0.1);
+        }
+        
+        .feature-icon {
+            font-size: 48px;
+            margin-bottom: 16px;
+        }
+        
+        .feature-card h3 {
+            font-size: 20px;
+            margin-bottom: 12px;
+        }
+        
+        .feature-card p {
+            color: var(--text-secondary);
+            font-size: 14px;
+        }
+        
+        /* === HOW IT WORKS === */
+        .how-it-works {
+            padding: 100px 20px;
+        }
+        
+        .steps {
+            display: flex;
+            flex-direction: column;
+            gap: 40px;
+            max-width: 800px;
+            margin: 0 auto;
+        }
+        
+        .step {
+            display: flex;
+            gap: 24px;
+            align-items: flex-start;
+        }
+        
+        .step-number {
+            width: 48px;
+            height: 48px;
+            background: linear-gradient(135deg, var(--accent) 0%, var(--accent-light) 100%);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 800;
+            font-size: 20px;
+            color: #000;
+            flex-shrink: 0;
+        }
+        
+        .step-content h3 {
+            font-size: 20px;
+            margin-bottom: 8px;
+        }
+        
+        .step-content p {
+            color: var(--text-secondary);
+        }
+        
+        /* === PRICING === */
+        .pricing {
+            padding: 100px 20px;
+            background: var(--bg-secondary);
+        }
+        
+        .pricing-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            gap: 24px;
+            max-width: 800px;
+            margin: 0 auto;
+        }
+        
+        .pricing-card {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 16px;
+            padding: 32px;
+            text-align: center;
+        }
+        
+        .pricing-card.featured {
+            border-color: var(--accent);
+            background: linear-gradient(135deg, rgba(245,158,11,0.1) 0%, transparent 100%);
+            transform: scale(1.05);
+        }
+        
+        .pricing-badge {
+            background: var(--accent);
+            color: #000;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 700;
+            display: inline-block;
+            margin-bottom: 16px;
+        }
+        
+        .pricing-card h3 {
+            font-size: 24px;
+            margin-bottom: 8px;
+        }
+        
+        .pricing-price {
+            font-size: 48px;
+            font-weight: 800;
+            margin-bottom: 24px;
+        }
+        
+        .pricing-price span {
+            font-size: 16px;
+            color: var(--text-muted);
+            font-weight: 400;
+        }
+        
+        .pricing-features {
+            list-style: none;
+            text-align: left;
+            margin-bottom: 24px;
+        }
+        
+        .pricing-features li {
+            padding: 8px 0;
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            color: var(--text-secondary);
+        }
+        
+        .pricing-features li::before {
+            content: '✓';
+            color: var(--green);
+            font-weight: 700;
+        }
+        
+        .pricing-features li.disabled {
+            color: var(--text-muted);
+            text-decoration: line-through;
+        }
+        
+        .pricing-features li.disabled::before {
+            content: '✕';
+            color: var(--red);
+        }
+        
+        /* === DEMO === */
+        .demo {
+            padding: 100px 20px;
+            text-align: center;
+        }
+        
+        .demo-frame {
+            max-width: 400px;
+            margin: 40px auto 0;
+            background: #1a1a3e;
+            border-radius: 24px;
+            overflow: hidden;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.5);
+            border: 1px solid var(--border);
+        }
+        
+        .demo-header {
+            background: #0a0a1a;
+            padding: 12px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        
+        .demo-dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+        }
+        
+        .demo-dot.red { background: #ff5f56; }
+        .demo-dot.yellow { background: #ffbd2e; }
+        .demo-dot.green { background: #27ca3f; }
+        
+        .demo-content {
+            padding: 24px;
+            text-align: left;
+        }
+        
+        .demo-card {
+            background: rgba(255,255,255,0.05);
+            border-radius: 12px;
+            padding: 16px;
+            margin-bottom: 16px;
+        }
+        
+        .demo-card-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 12px;
+        }
+        
+        .demo-coin {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        
+        .demo-coin-icon {
+            width: 32px;
+            height: 32px;
+            background: linear-gradient(135deg, #F7931A 0%, #FFB84D 100%);
+            border-radius: 50%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: 700;
+        }
+        
+        .demo-signal {
+            padding: 4px 8px;
+            border-radius: 6px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+        
+        .demo-signal.long {
+            background: rgba(16,185,129,0.2);
+            color: var(--green);
+        }
+        
+        .demo-stats {
+            display: flex;
+            justify-content: space-between;
+        }
+        
+        .demo-stat {
+            text-align: center;
+        }
+        
+        .demo-stat-value {
+            font-size: 18px;
+            font-weight: 700;
+        }
+        
+        .demo-stat-value.positive { color: var(--green); }
+        
+        .demo-stat-label {
+            font-size: 11px;
+            color: var(--text-muted);
+        }
+        
+        /* === FOOTER === */
+        footer {
+            padding: 60px 20px;
+            background: var(--bg-primary);
+            border-top: 1px solid var(--border);
+            text-align: center;
+        }
+        
+        .footer-logo {
+            font-size: 32px;
+            margin-bottom: 16px;
+        }
+        
+        .footer-links {
+            display: flex;
+            gap: 24px;
+            justify-content: center;
+            margin-bottom: 24px;
+        }
+        
+        .footer-links a {
+            color: var(--text-secondary);
+            text-decoration: none;
+            transition: color 0.3s;
+        }
+        
+        .footer-links a:hover {
+            color: var(--accent);
+        }
+        
+        .footer-copy {
+            color: var(--text-muted);
+            font-size: 14px;
+        }
+        
+        /* === RESPONSIVE === */
+        @media (max-width: 768px) {
+            .stats-bar {
+                flex-wrap: wrap;
+                justify-content: center;
+                gap: 24px;
+            }
+            
+            .step {
+                flex-direction: column;
+                text-align: center;
+                align-items: center;
+            }
+            
+            .pricing-card.featured {
+                transform: none;
+            }
+        }
+    </style>
+</head>
+<body>
+    <!-- HERO -->
+    <section class="hero">
+        <div class="logo-container">
+            <div class="logo">🤖💰</div>
+        </div>
+        <h1>Crypto AI Trader</h1>
+        <p>Умный AI-ассистент для торговли криптовалютой. 5 модулей анализа, автоматические сигналы и детальная статистика — всё в одном Telegram боте.</p>
+        
+        <div class="hero-buttons">
+            <a href="https://t.me/cryptonikhelp_bot" class="btn btn-primary">
+                <span>🚀</span> Открыть бота
+            </a>
+            <a href="https://app.cryptoden.ru" class="btn btn-secondary" target="_blank">
+                <span>📱</span> Демо WebApp
+            </a>
+        </div>
+        
+        <div class="stats-bar">
+            <div class="stat-item">
+                <div class="stat-value">10</div>
+                <div class="stat-label">Криптовалют</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-value">5</div>
+                <div class="stat-label">Модулей анализа</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-value">24/7</div>
+                <div class="stat-label">Мониторинг</div>
+            </div>
+            <div class="stat-item">
+                <div class="stat-value">AI</div>
+                <div class="stat-label">Claude 3.5</div>
+            </div>
+        </div>
+    </section>
+    
+    <!-- FEATURES -->
+    <section class="features">
+        <div class="container">
+            <div class="section-title">
+                <h2>🔮 5 модулей анализа</h2>
+                <p>Комплексный анализ рынка с использованием машинного обучения и реальных данных</p>
+            </div>
+            
+            <div class="features-grid">
+                <div class="feature-card">
+                    <div class="feature-icon">📊</div>
+                    <h3>Technical Analysis</h3>
+                    <p>RSI, Moving Averages, Bollinger Bands, уровни поддержки и сопротивления</p>
+                </div>
+                
+                <div class="feature-card">
+                    <div class="feature-icon">💹</div>
+                    <h3>Market Data</h3>
+                    <p>Цены в реальном времени, объемы, капитализация, волатильность</p>
+                </div>
+                
+                <div class="feature-card">
+                    <div class="feature-icon">📰</div>
+                    <h3>News Analysis</h3>
+                    <p>Мониторинг новостей, определение тональности, влияние на цену</p>
+                </div>
+                
+                <div class="feature-card">
+                    <div class="feature-icon">😱</div>
+                    <h3>Sentiment</h3>
+                    <p>Fear & Greed Index, социальные сети, настроение сообщества</p>
+                </div>
+                
+                <div class="feature-card">
+                    <div class="feature-icon">🐋</div>
+                    <h3>Whale Tracking</h3>
+                    <p>Funding Rate, Open Interest, Long/Short Ratio, крупные транзакции</p>
+                </div>
+                
+                <div class="feature-card">
+                    <div class="feature-icon">🤖</div>
+                    <h3>AI Summary</h3>
+                    <p>Claude 3.5 Sonnet анализирует все данные и даёт рекомендации</p>
+                </div>
+            </div>
+        </div>
+    </section>
+    
+    <!-- HOW IT WORKS -->
+    <section class="how-it-works">
+        <div class="container">
+            <div class="section-title">
+                <h2>⚡ Как это работает</h2>
+                <p>От запуска до первого сигнала — 30 секунд</p>
+            </div>
+            
+            <div class="steps">
+                <div class="step">
+                    <div class="step-number">1</div>
+                    <div class="step-content">
+                        <h3>Запустите бота</h3>
+                        <p>Откройте @cryptonikhelp_bot в Telegram и нажмите Start</p>
+                    </div>
+                </div>
+                
+                <div class="step">
+                    <div class="step-number">2</div>
+                    <div class="step-content">
+                        <h3>Выберите монету</h3>
+                        <p>Используйте команду /analyze BTC или выберите из списка ТОП-10</p>
+                    </div>
+                </div>
+                
+                <div class="step">
+                    <div class="step-number">3</div>
+                    <div class="step-content">
+                        <h3>Получите анализ</h3>
+                        <p>5 модулей анализируют данные и AI выдаёт рекомендацию: BUY / HOLD / SELL</p>
+                    </div>
+                </div>
+                
+                <div class="step">
+                    <div class="step-number">4</div>
+                    <div class="step-content">
+                        <h3>Торгуйте с уверенностью</h3>
+                        <p>Получайте сигналы, отслеживайте позиции и анализируйте статистику в WebApp</p>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+    
+    <!-- DEMO -->
+    <section class="demo">
+        <div class="container">
+            <div class="section-title">
+                <h2>📱 Telegram Mini App</h2>
+                <p>Полноценный торговый терминал прямо в Telegram</p>
+            </div>
+            
+            <div class="demo-frame">
+                <div class="demo-header">
+                    <div class="demo-dot red"></div>
+                    <div class="demo-dot yellow"></div>
+                    <div class="demo-dot green"></div>
+                </div>
+                <div class="demo-content">
+                    <div class="demo-card">
+                        <div class="demo-card-header">
+                            <div class="demo-coin">
+                                <div class="demo-coin-icon">₿</div>
+                                <div>
+                                    <div style="font-weight: 700;">BTC</div>
+                                    <div style="font-size: 12px; color: var(--text-muted);">Bitcoin</div>
+                                </div>
+                            </div>
+                            <div class="demo-signal long">LONG +72</div>
+                        </div>
+                        <div class="demo-stats">
+                            <div class="demo-stat">
+                                <div class="demo-stat-value">$67,432</div>
+                                <div class="demo-stat-label">Entry</div>
+                            </div>
+                            <div class="demo-stat">
+                                <div class="demo-stat-value positive">+2.03%</div>
+                                <div class="demo-stat-label">PnL</div>
+                            </div>
+                            <div class="demo-stat">
+                                <div class="demo-stat-value">85%</div>
+                                <div class="demo-stat-label">Confidence</div>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="demo-card">
+                        <div class="demo-card-header">
+                            <div class="demo-coin">
+                                <div class="demo-coin-icon" style="background: linear-gradient(135deg, #627EEA 0%, #A5B4FC 100%);">Ξ</div>
+                                <div>
+                                    <div style="font-weight: 700;">ETH</div>
+                                    <div style="font-size: 12px; color: var(--text-muted);">Ethereum</div>
+                                </div>
+                            </div>
+                            <div class="demo-signal long">LONG +58</div>
+                        </div>
+                        <div class="demo-stats">
+                            <div class="demo-stat">
+                                <div class="demo-stat-value">$3,245</div>
+                                <div class="demo-stat-label">Entry</div>
+                            </div>
+                            <div class="demo-stat">
+                                <div class="demo-stat-value positive">+2.69%</div>
+                                <div class="demo-stat-label">PnL</div>
+                            </div>
+                            <div class="demo-stat">
+                                <div class="demo-stat-value">72%</div>
+                                <div class="demo-stat-label">Confidence</div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+    
+    <!-- PRICING -->
+    <section class="pricing">
+        <div class="container">
+            <div class="section-title">
+                <h2>💰 Тарифы</h2>
+                <p>Начните бесплатно, перейдите на Premium для полного доступа</p>
+            </div>
+            
+            <div class="pricing-grid">
+                <div class="pricing-card">
+                    <h3>Free</h3>
+                    <div class="pricing-price">$0<span>/мес</span></div>
+                    <ul class="pricing-features">
+                        <li>3 анализа в день</li>
+                        <li>BTC, ETH, BNB</li>
+                        <li>Базовые метрики</li>
+                        <li class="disabled">AI прогнозы</li>
+                        <li class="disabled">Все 10 монет</li>
+                        <li class="disabled">Алерты</li>
+                    </ul>
+                    <a href="https://t.me/cryptonikhelp_bot" class="btn btn-secondary" style="width: 100%;">
+                        Начать бесплатно
+                    </a>
+                </div>
+                
+                <div class="pricing-card featured">
+                    <div class="pricing-badge">Популярный</div>
+                    <h3>Premium</h3>
+                    <div class="pricing-price">$9.99<span>/мес</span></div>
+                    <ul class="pricing-features">
+                        <li>Безлимитные анализы</li>
+                        <li>Все 10 криптовалют</li>
+                        <li>Продвинутые метрики</li>
+                        <li>AI прогнозы Claude 3.5</li>
+                        <li>Алерты и уведомления</li>
+                        <li>Приоритетная поддержка</li>
+                    </ul>
+                    <a href="https://t.me/cryptonikhelp_bot" class="btn btn-primary" style="width: 100%;">
+                        Получить Premium
+                    </a>
+                </div>
+            </div>
+        </div>
+    </section>
+    
+    <!-- FOOTER -->
+    <footer>
+        <div class="footer-logo">🤖💰</div>
+        <div class="footer-links">
+            <a href="https://t.me/cryptonikhelp_bot">Telegram Bot</a>
+            <a href="https://app.cryptoden.ru">WebApp</a>
+            <a href="https://api.cryptoden.ru/api/docs">API Docs</a>
+        </div>
+        <div class="footer-copy">
+            © 2026 Crypto AI Trader. Powered by Claude AI.
+        </div>
+    </footer>
+</body>
+</html>
