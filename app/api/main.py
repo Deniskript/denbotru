@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.core.database import db
 from app.core.redis import redis_client
-from app.api.routes import signals, positions, stats, user, analysis, trading
+from app.api.routes import signals, positions, stats, user, analysis, trading, settings
 from app.api.websocket import websocket_endpoint
 
 logger = logging.getLogger(__name__)
@@ -69,6 +69,7 @@ app.include_router(stats.router, prefix="/api")
 app.include_router(user.router, prefix="/api")
 app.include_router(analysis.router, prefix="/api")
 app.include_router(trading.router, prefix="/api")
+app.include_router(settings.router, prefix="/api")
 
 # WebSocket
 app.websocket("/ws")(websocket_endpoint)
@@ -99,6 +100,7 @@ async def api_root():
             "user": "/api/user",
             "analysis": "/api/analysis",
             "trading": "/api/trading",
+            "settings": "/api/settings",
             "websocket": "/ws"
         }
     }
