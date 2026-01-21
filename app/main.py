@@ -39,20 +39,156 @@ bot: Bot = None
 dp = Dispatcher()
 
 
+async def get_users_for_notifications(min_score: int = 0, min_confidence: float = 0):
+    """Get users who should receive notifications based on their settings."""
+    try:
+        users = await db.fetch("""
+            SELECT u.telegram_id, ts.notification_min_score, ts.notification_min_confidence,
+                   ts.notify_new_signals, ts.notify_position_open, ts.notify_position_close,
+                   ts.notify_stop_loss, ts.notify_take_profit
+            FROM users u
+            JOIN trading_settings ts ON u.id = ts.user_id
+            WHERE ts.notifications_enabled = true
+              AND (ts.notification_min_score <= $1 OR $1 = 0)
+              AND (ts.notification_min_confidence <= $2 OR $2 = 0)
+        """, min_score, min_confidence)
+        return users
+    except Exception as e:
+        logger.error(f"Error getting users for notifications: {e}")
+        return []
+
+
+async def send_notification_to_users(text: str, users: list = None, signal_score: int = 0, signal_confidence: float = 0, notification_type: str = 'signal'):
+    """Send notification to all eligible users."""
+    global bot
+    if not bot:
+        return
+    
+    try:
+        if users is None:
+            users = await get_users_for_notifications(signal_score, signal_confidence)
+        
+        for user in users:
+            # Check notification type preference
+            if notification_type == 'signal' and not user.get('notify_new_signals', True):
+                continue
+            if notification_type == 'position_open' and not user.get('notify_position_open', True):
+                continue
+            if notification_type == 'position_close' and not user.get('notify_position_close', True):
+                continue
+            if notification_type == 'stop_loss' and not user.get('notify_stop_loss', True):
+                continue
+            if notification_type == 'take_profit' and not user.get('notify_take_profit', True):
+                continue
+            
+            try:
+                await bot.send_message(
+                    chat_id=user['telegram_id'],
+                    text=text,
+                    parse_mode="Markdown"
+                )
+            except Exception as e:
+                logger.warning(f"Failed to send notification to user {user['telegram_id']}: {e}")
+                
+    except Exception as e:
+        logger.error(f"Error sending notifications: {e}")
+
+
 async def on_signal_generated(signal):
     """Callback when new trading signal is generated."""
     logger.info(f"📊 New signal: {signal.symbol} {signal.direction.value} (score: {signal.score:.1f})")
+    
+    # Prepare notification text
+    direction_emoji = "🟢" if signal.direction.value == "LONG" else "🔴"
+    score_emoji = "🔥" if abs(signal.score) >= 70 else "📊"
+    
+    text = (
+        f"{score_emoji} *НОВЫЙ СИГНАЛ*\n\n"
+        f"🪙 *{signal.symbol}/USDT*\n"
+        f"{direction_emoji} Направление: *{signal.direction.value}*\n"
+        f"📊 Score: *{signal.score:+.0f}*\n"
+        f"🎯 Confidence: *{signal.confidence*100:.0f}%*\n"
+    )
+    
+    if hasattr(signal, 'entry_price') and signal.entry_price:
+        text += f"\n💰 Вход: *${signal.entry_price:,.2f}*"
+    if hasattr(signal, 'stop_loss') and signal.stop_loss:
+        text += f"\n🛑 Stop Loss: *${signal.stop_loss:,.2f}*"
+    if hasattr(signal, 'take_profit') and signal.take_profit:
+        text += f"\n✅ Take Profit: *${signal.take_profit:,.2f}*"
+    
+    if hasattr(signal, 'ai_reasoning') and signal.ai_reasoning:
+        reasoning = signal.ai_reasoning[:200] + "..." if len(signal.ai_reasoning) > 200 else signal.ai_reasoning
+        text += f"\n\n🤖 _{reasoning}_"
+    
+    # Send to users
+    await send_notification_to_users(
+        text, 
+        signal_score=int(abs(signal.score)), 
+        signal_confidence=signal.confidence,
+        notification_type='signal'
+    )
 
 
-async def on_position_opened(position):
+async def on_position_opened(position, signal=None):
     """Callback when position is opened."""
     logger.info(f"📈 Position opened: {position.symbol} {position.direction.value} @ ${position.entry_price:.2f}")
+    
+    direction_emoji = "🟢" if position.direction.value == "LONG" else "🔴"
+    
+    text = (
+        f"📈 *ПОЗИЦИЯ ОТКРЫТА*\n\n"
+        f"🪙 *{position.symbol}/USDT*\n"
+        f"{direction_emoji} Направление: *{position.direction.value}*\n"
+        f"💰 Вход: *${position.entry_price:,.2f}*\n"
+        f"📏 Размер: *${position.size_usd:,.2f}*\n"
+    )
+    
+    if hasattr(position, 'stop_loss') and position.stop_loss:
+        text += f"🛑 Stop Loss: *${position.stop_loss:,.2f}*\n"
+    if hasattr(position, 'take_profit') and position.take_profit:
+        text += f"✅ Take Profit: *${position.take_profit:,.2f}*"
+    
+    await send_notification_to_users(text, notification_type='position_open')
 
 
-async def on_position_closed(position):
+async def on_position_closed(event):
     """Callback when position is closed."""
-    pnl_emoji = "✅" if position.pnl >= 0 else "❌"
-    logger.info(f"{pnl_emoji} Position closed: {position.symbol}, PnL: ${position.pnl:.2f} ({position.pnl_percent:.2f}%)")
+    position = event.get('trade') or event.get('position') if isinstance(event, dict) else event
+    if not position:
+        return
+        
+    pnl = getattr(position, 'pnl', 0) or 0
+    pnl_percent = getattr(position, 'pnl_percent', 0) or 0
+    pnl_emoji = "✅" if pnl >= 0 else "❌"
+    
+    logger.info(f"{pnl_emoji} Position closed: {position.symbol}, PnL: ${pnl:.2f} ({pnl_percent:.2f}%)")
+    
+    # Determine close reason
+    close_reason = getattr(position, 'close_reason', '') or event.get('type', 'close') if isinstance(event, dict) else 'close'
+    
+    if 'stop' in close_reason.lower():
+        title = "🛑 *STOP LOSS*"
+        notification_type = 'stop_loss'
+    elif 'take' in close_reason.lower() or 'profit' in close_reason.lower():
+        title = "🎉 *TAKE PROFIT*"
+        notification_type = 'take_profit'
+    else:
+        title = f"{pnl_emoji} *ПОЗИЦИЯ ЗАКРЫТА*"
+        notification_type = 'position_close'
+    
+    text = (
+        f"{title}\n\n"
+        f"🪙 *{position.symbol}/USDT*\n"
+        f"{'🟢' if pnl >= 0 else '🔴'} PnL: *${pnl:+,.2f}* ({pnl_percent:+.2f}%)\n"
+    )
+    
+    if hasattr(position, 'entry_price'):
+        text += f"💰 Вход: ${position.entry_price:,.2f}\n"
+    if hasattr(position, 'exit_price') and position.exit_price:
+        text += f"💰 Выход: ${position.exit_price:,.2f}"
+    
+    await send_notification_to_users(text, notification_type=notification_type)
 
 
 async def start_trading_engine():

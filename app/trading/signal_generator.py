@@ -23,32 +23,32 @@ logger = logging.getLogger(__name__)
 class SignalGenerator:
     """Генератор торговых сигналов на основе анализа модулей"""
     
-    # Пороги для разных режимов торговли
+    # Пороги для разных режимов торговли (оптимизированы для реальных сигналов)
     THRESHOLDS = {
         TradingMode.SCALPING: {
-            "min_score": 45,
-            "min_confidence": 0.5,
+            "min_score": 25,           # Низкий порог для скальпинга
+            "min_confidence": 0.4,
             "stop_loss_percent": 1.0,
             "take_profit_multiplier": 1.5,
             "expiry_minutes": 30
         },
         TradingMode.SWING: {
-            "min_score": 55,
-            "min_confidence": 0.55,
+            "min_score": 35,           # Понижен с 55
+            "min_confidence": 0.45,
             "stop_loss_percent": 2.0,
             "take_profit_multiplier": 2.0,
             "expiry_minutes": 240
         },
         TradingMode.POSITION: {
-            "min_score": 65,
-            "min_confidence": 0.6,
+            "min_score": 50,           # Понижен с 65
+            "min_confidence": 0.5,
             "stop_loss_percent": 3.0,
             "take_profit_multiplier": 2.5,
             "expiry_minutes": 1440
         },
         TradingMode.HOLD: {
-            "min_score": 75,
-            "min_confidence": 0.65,
+            "min_score": 60,           # Понижен с 75
+            "min_confidence": 0.55,
             "stop_loss_percent": 5.0,
             "take_profit_multiplier": 3.0,
             "expiry_minutes": 10080  # 1 неделя
@@ -91,10 +91,11 @@ class SignalGenerator:
         Returns:
             TradeSignal или None если сигнала нет
         """
-        logger.info(f"Generating signal for {symbol} (mode: {trading_mode.value})")
+        logger.info(f"=== Generating signal for {symbol} (mode: {trading_mode.value}) ===")
         
         # Получаем пороги для режима
         thresholds = self.THRESHOLDS[trading_mode].copy()
+        logger.info(f"Thresholds: min_score={thresholds['min_score']}, min_confidence={thresholds['min_confidence']}")
         
         # Для срочных сигналов снижаем порог
         is_urgent = trigger is not None
@@ -104,6 +105,8 @@ class SignalGenerator:
         try:
             # Выполняем агрегированный анализ
             analysis = await self.aggregator.analyze(symbol)
+            
+            logger.info(f"Analysis result for {symbol}: score={analysis.score:.1f}, confidence={analysis.confidence:.2f}, recommendation={analysis.recommendation}")
             
             # Проверяем пороги
             score = abs(analysis.score)

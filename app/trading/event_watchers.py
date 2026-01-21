@@ -199,7 +199,8 @@ class NewsWatcher(BaseWatcher):
                     return triggers
                 
                 data = await resp.json()
-                news_list = data.get("Data", [])[:10]
+                raw_data = data.get("Data", [])
+                news_list = raw_data[:10] if isinstance(raw_data, list) else []
                 
                 for news in news_list:
                     news_id = news.get("id", "")

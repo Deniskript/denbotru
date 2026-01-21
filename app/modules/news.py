@@ -128,7 +128,9 @@ class NewsModule(BaseModule):
                     return {"analysis": NewsAnalysis()}
                 
                 data = await resp.json()
-                raw_news = data.get("Data", [])[:20]
+                raw_data = data.get("Data", [])
+                # Ensure raw_data is a list before slicing
+                raw_news = raw_data[:20] if isinstance(raw_data, list) else []
                 
                 # Анализируем каждую новость
                 news_items = []

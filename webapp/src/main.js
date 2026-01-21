@@ -120,7 +120,8 @@ async function apiRequest(endpoint, options = {}, timeout = 10000) {
 }
 
 async function apiRequestLong(endpoint, options = {}) {
-    return apiRequest(endpoint, options, 60000);
+    // 2 minutes timeout for AI analysis
+    return apiRequest(endpoint, options, 120000);
 }
 
 // ==================== ЗАГРУЗКА ДАННЫХ ====================
@@ -1028,43 +1029,63 @@ function renderAnalysisLoading() {
 
 function renderAnalysisResult() {
     const data = currentAnalysis;
-    if (!data) return '';
+    if (!data) return renderAnalysisPlaceholder();
     
-    const isPositive = data.score >= 0;
-    const recommendation = getRecommendation(data.score);
+    const score = data.score || 0;
+    const confidence = data.confidence || 0;
+    const isPositive = score >= 0;
+    const recommendation = getRecommendation(score);
+    const recText = data.recommendation || recommendation.text;
+    
+    // Determine recommendation class from text
+    let recClass = recommendation.class;
+    if (recText && recText.includes('BUY')) recClass = recText.includes('STRONG') ? 'strong-buy' : 'buy';
+    else if (recText && recText.includes('SELL')) recClass = recText.includes('STRONG') ? 'strong-sell' : 'sell';
+    else if (recText && recText.includes('HOLD')) recClass = 'hold';
     
     return `
-        <div class="card">
+        <div class="card analysis-result-card">
             <div class="analysis-header">
                 <div class="analysis-symbol">
-                    <span class="symbol-icon">${getCoinIcon(data.symbol)}</span>
-                    <span class="symbol-name">${data.symbol}/USDT</span>
+                    <div class="coin-icon">${getCoinIcon(data.symbol)}</div>
+                    <div>
+                        <div class="analysis-symbol-name">${data.symbol}/USDT</div>
+                        ${data.price ? `<div class="analysis-price">$${formatNumber(data.price)}</div>` : ''}
+                    </div>
                 </div>
-                <div class="analysis-score ${isPositive ? 'positive' : 'negative'}">
-                    ${data.score >= 0 ? '+' : ''}${data.score.toFixed(0)}
+                <div class="analysis-score-box">
+                    <div class="analysis-score-value ${isPositive ? 'positive' : 'negative'}">
+                        ${score >= 0 ? '+' : ''}${score.toFixed(0)}
+                    </div>
+                    <div class="analysis-confidence">${(confidence * 100).toFixed(0)}% уверенность</div>
                 </div>
             </div>
             
-            <div class="score-display">
-                <div class="recommendation-badge ${recommendation.class}">${recommendation.text}</div>
+            <div class="analysis-recommendation ${recClass}">
+                📊 ${recText}
             </div>
             
             <div class="analysis-confidence">
                 <div class="confidence-label">Уверенность</div>
                 <div class="confidence-bar">
-                    <div class="confidence-fill" style="width: ${data.confidence * 100}%"></div>
+                    <div class="confidence-fill" style="width: ${confidence * 100}%"></div>
                 </div>
-                <div class="confidence-value">${(data.confidence * 100).toFixed(0)}%</div>
+                <div class="confidence-value">${(confidence * 100).toFixed(0)}%</div>
+            </div>
+            
+            <div class="analysis-meta">
+                <span>ℹ️ Уведомление при Score ≥ ${settings?.notification_min_score || 60}</span>
+                <span>🕐 ${data.timestamp ? formatDate(data.timestamp) : formatDate(new Date())}</span>
             </div>
         </div>
         
-        ${renderModulesSummary(data.modules)}
+        ${data.modules ? renderModulesSummary(data.modules) : ''}
         
-        ${renderAccordionSection('technical', '📈', 'Технический анализ', renderTechnicalDetails(data.modules?.technical))}
-        ${renderAccordionSection('market', '💹', 'Рыночные данные', renderMarketDetails(data.modules?.market_data))}
-        ${renderAccordionSection('news', '📰', `Новости (${data.modules?.news?.news_count || 0})`, renderNewsDetails(data.modules?.news))}
-        ${renderAccordionSection('sentiment', '😱', 'Сентимент (Fear & Greed)', renderSentimentDetails(data.modules?.sentiment))}
-        ${renderAccordionSection('whale', '🐋', 'Активность китов', renderWhaleDetails(data.modules?.whale))}
+        ${data.modules?.technical ? renderAccordionSection('technical', '📈', 'Технический анализ', renderTechnicalDetails(data.modules.technical)) : ''}
+        ${data.modules?.market_data ? renderAccordionSection('market', '💹', 'Рыночные данные', renderMarketDetails(data.modules.market_data)) : ''}
+        ${data.modules?.news ? renderAccordionSection('news', '📰', `Новости (${data.modules.news.data?.news_count || data.modules.news.news_count || 0})`, renderNewsDetails(data.modules.news)) : ''}
+        ${data.modules?.sentiment ? renderAccordionSection('sentiment', '😱', 'Сентимент (Fear & Greed)', renderSentimentDetails(data.modules.sentiment)) : ''}
+        ${data.modules?.whale ? renderAccordionSection('whale', '🐋', 'Активность китов', renderWhaleDetails(data.modules.whale)) : ''}
         ${data.ai_summary ? renderAccordionSection('ai', '🤖', 'AI Объяснение', renderAiExplanation(data.ai_summary)) : ''}
         
         <button class="btn-primary" onclick="handleAnalyze('${data.symbol}')" style="margin-top: 20px;">
@@ -1101,13 +1122,15 @@ function renderModulesSummary(modules) {
             ${moduleList.map(m => {
                 const mod = modules[m.key];
                 if (!mod) return '';
-                const signalEmoji = mod.signal_type === 'bullish' ? '🟢' : mod.signal_type === 'bearish' ? '🔴' : '🟡';
-                const score = mod.score || 0;
+                const signalType = mod.signal_type || 'neutral';
+                const signalEmoji = signalType === 'bullish' ? '🟢' : signalType === 'bearish' ? '🔴' : '🟡';
+                const score = parseFloat(mod.score) || 0;
+                const confidence = parseFloat(mod.confidence) || 0;
                 return `
                     <div class="module-summary-row">
                         <span class="module-name">${m.icon} ${m.name}</span>
                         <span class="module-signal">${signalEmoji}</span>
-                        <span class="module-confidence">${((mod.confidence || 0) * 100).toFixed(0)}%</span>
+                        <span class="module-confidence">${(confidence * 100).toFixed(0)}%</span>
                         <span class="module-score ${score >= 0 ? 'positive' : 'negative'}">${score >= 0 ? '+' : ''}${score.toFixed(0)}</span>
                     </div>
                 `;
@@ -1121,11 +1144,17 @@ function renderAccordionSection(id, icon, title, content) {
     
     return `
         <div class="accordion">
-            <div class="accordion-header ${isOpen ? 'open' : ''}" onclick="toggleAccordion('${id}')">
-                <span class="accordion-icon">${isOpen ? '▼' : '▶'}</span>
-                <span class="accordion-title">${icon} ${title}</span>
+            <div class="accordion-header ${isOpen ? 'expanded' : ''}" 
+                 id="accordion-header-${id}"
+                 onclick="toggleAccordion('${id}')">
+                <div class="accordion-title">
+                    <span>${icon}</span>
+                    <span>${title}</span>
+                </div>
+                <span class="accordion-icon">▼</span>
             </div>
-            <div class="accordion-content ${isOpen ? 'open' : ''}">
+            <div class="accordion-content ${isOpen ? 'expanded' : ''}" 
+                 id="accordion-content-${id}">
                 ${content}
             </div>
         </div>
@@ -1133,8 +1162,11 @@ function renderAccordionSection(id, icon, title, content) {
 }
 
 function renderTechnicalDetails(tech) {
-    if (!tech || !tech.indicators) return '<p>Нет данных</p>';
-    const ind = tech.indicators;
+    if (!tech) return '<p>Нет данных</p>';
+    
+    // Handle both tech.data.indicators and tech.indicators formats
+    const data = tech.data || tech;
+    const ind = data.indicators || data;
     
     return `
         <div class="indicator-group-title">Осцилляторы</div>
@@ -1174,45 +1206,61 @@ function renderTechnicalDetails(tech) {
 function renderMarketDetails(market) {
     if (!market) return '<p>Нет данных</p>';
     
+    // Handle nested data format
+    const data = market.data || market;
+    const price = data.price || 0;
+    const change24h = data.change_24h || data.price_change_24h || 0;
+    const volume = data.volume_24h || data.volume || 0;
+    const marketCap = data.market_cap || 0;
+    
     return `
         <div class="indicator-row">
             <span class="indicator-name">Цена</span>
-            <span class="indicator-value">$${formatNumber(market.price)}</span>
-            <span class="indicator-status ${(market.change_24h || 0) >= 0 ? 'bullish' : 'bearish'}">
-                ${formatPercent(market.change_24h)}
+            <span class="indicator-value">$${formatNumber(price)}</span>
+            <span class="indicator-status ${change24h >= 0 ? 'bullish' : 'bearish'}">
+                ${formatPercent(change24h)}
             </span>
         </div>
         <div class="indicator-row">
             <span class="indicator-name">Объем 24ч</span>
-            <span class="indicator-value">$${(market.volume_24h / 1e9).toFixed(2)}B</span>
+            <span class="indicator-value">$${volume > 1e9 ? (volume / 1e9).toFixed(2) + 'B' : (volume / 1e6).toFixed(1) + 'M'}</span>
             <span class="indicator-status neutral"></span>
         </div>
         <div class="indicator-row">
             <span class="indicator-name">Капитализация</span>
-            <span class="indicator-value">$${(market.market_cap / 1e9).toFixed(1)}B</span>
+            <span class="indicator-value">$${marketCap > 1e9 ? (marketCap / 1e9).toFixed(1) + 'B' : (marketCap / 1e6).toFixed(0) + 'M'}</span>
             <span class="indicator-status neutral"></span>
         </div>
     `;
 }
 
 function renderNewsDetails(news) {
-    if (!news || !news.news_items || news.news_items.length === 0) {
+    if (!news) return '<p>Нет данных</p>';
+    
+    // Handle nested data format
+    const data = news.data || news;
+    const newsItems = data.news_items || data.articles || [];
+    
+    if (newsItems.length === 0) {
         return '<p>Нет свежих новостей</p>';
     }
     
     return `
         <div class="news-list">
-            ${news.news_items.slice(0, 5).map(item => `
-                <div class="news-item ${item.sentiment > 0.3 ? 'positive' : item.sentiment < -0.3 ? 'negative' : 'neutral'}">
-                    <div class="news-title">${item.title}</div>
-                    <div class="news-meta">
-                        <span class="news-source">📰 ${item.source || 'Unknown'}</span>
-                        <span class="news-sentiment ${item.sentiment > 0 ? 'positive' : item.sentiment < 0 ? 'negative' : ''}">
-                            ${item.sentiment > 0 ? '+' : ''}${(item.sentiment * 100).toFixed(0)}%
-                        </span>
+            ${newsItems.slice(0, 5).map(item => {
+                const sentiment = item.sentiment || 0;
+                return `
+                    <div class="news-item ${sentiment > 0.3 ? 'positive' : sentiment < -0.3 ? 'negative' : 'neutral'}">
+                        <div class="news-title">${item.title || 'Без заголовка'}</div>
+                        <div class="news-meta">
+                            <span class="news-source">📰 ${item.source || 'Unknown'}</span>
+                            <span class="news-sentiment ${sentiment > 0 ? 'positive' : sentiment < 0 ? 'negative' : ''}">
+                                ${sentiment > 0 ? '+' : ''}${(sentiment * 100).toFixed(0)}%
+                            </span>
+                        </div>
                     </div>
-                </div>
-            `).join('')}
+                `;
+            }).join('')}
         </div>
     `;
 }
@@ -1220,12 +1268,14 @@ function renderNewsDetails(news) {
 function renderSentimentDetails(sentiment) {
     if (!sentiment) return '<p>Нет данных</p>';
     
-    const fgi = sentiment.fear_greed_index || 50;
+    // Handle nested data format
+    const data = sentiment.data || sentiment;
+    const fgi = data.fear_greed_index || data.fear_greed || 50;
     const fgiLabel = fgi <= 25 ? 'Extreme Fear' : fgi <= 45 ? 'Fear' : fgi <= 55 ? 'Neutral' : fgi <= 75 ? 'Greed' : 'Extreme Greed';
     
     return `
         <div class="indicator-row">
-            <span class="indicator-name">Fear & Greed</span>
+            <span class="indicator-name">Fear & Greed Index</span>
             <span class="indicator-value">${fgi}</span>
             <span class="indicator-status ${fgi <= 30 ? 'bullish' : fgi >= 70 ? 'bearish' : 'neutral'}">
                 ${fgiLabel}
@@ -1240,19 +1290,24 @@ function renderSentimentDetails(sentiment) {
 function renderWhaleDetails(whale) {
     if (!whale) return '<p>Нет данных</p>';
     
+    // Handle nested data format
+    const data = whale.data || whale;
+    const fundingRate = data.funding_rate || 0;
+    const longShortRatio = data.long_short_ratio || 1;
+    
     return `
         <div class="indicator-row">
             <span class="indicator-name">Funding Rate</span>
-            <span class="indicator-value">${((whale.funding_rate || 0) * 100).toFixed(4)}%</span>
-            <span class="indicator-status ${(whale.funding_rate || 0) > 0.01 ? 'bearish' : (whale.funding_rate || 0) < -0.01 ? 'bullish' : 'neutral'}">
-                ${(whale.funding_rate || 0) > 0.01 ? '🔴 Перегрет' : (whale.funding_rate || 0) < -0.01 ? '🟢 Недооценен' : '⚪ Норма'}
+            <span class="indicator-value">${(fundingRate * 100).toFixed(4)}%</span>
+            <span class="indicator-status ${fundingRate > 0.01 ? 'bearish' : fundingRate < -0.01 ? 'bullish' : 'neutral'}">
+                ${fundingRate > 0.01 ? '🔴 Перегрет' : fundingRate < -0.01 ? '🟢 Недооценен' : '⚪ Норма'}
             </span>
         </div>
         <div class="indicator-row">
             <span class="indicator-name">Long/Short Ratio</span>
-            <span class="indicator-value">${(whale.long_short_ratio || 1).toFixed(2)}</span>
-            <span class="indicator-status ${(whale.long_short_ratio || 1) > 1.5 ? 'bearish' : (whale.long_short_ratio || 1) < 0.7 ? 'bullish' : 'neutral'}">
-                ${(whale.long_short_ratio || 1) > 1 ? 'Больше лонгов' : 'Больше шортов'}
+            <span class="indicator-value">${longShortRatio.toFixed(2)}</span>
+            <span class="indicator-status ${longShortRatio > 1.5 ? 'bearish' : longShortRatio < 0.7 ? 'bullish' : 'neutral'}">
+                ${longShortRatio > 1 ? 'Больше лонгов' : 'Больше шортов'}
             </span>
         </div>
     `;
@@ -1591,34 +1646,59 @@ async function handleTradingStyleQuick(style) {
 }
 
 async function handleAnalyze(symbol) {
+    // Prevent multiple concurrent analyses
+    if (analysisProgress) {
+        showToast('Анализ уже выполняется', 'info');
+        return;
+    }
+    
     analysisProgress = { symbol, percent: 0, step: 0 };
     currentAnalysis = null;
     render();
     
-    // Simulate progress
+    // Simulate progress while waiting for API
     const progressInterval = setInterval(() => {
         if (analysisProgress) {
-            analysisProgress.percent = Math.min(analysisProgress.percent + 15, 90);
-            analysisProgress.step = Math.floor(analysisProgress.percent / 15);
+            analysisProgress.percent = Math.min(analysisProgress.percent + 12, 90);
+            analysisProgress.step = Math.floor(analysisProgress.percent / 18);
             render();
         }
-    }, 3000);
+    }, 2500);
     
     try {
-        const data = await apiRequestLong('/api/analysis', {
+        console.log(`Starting analysis for ${symbol}...`);
+        
+        const response = await apiRequestLong('/api/analysis', {
             method: 'POST',
-            body: JSON.stringify({ symbol })
+            body: JSON.stringify({ symbol: symbol })
         });
         
         clearInterval(progressInterval);
-        analysisProgress = null;
-        currentAnalysis = data;
-        haptic('success');
+        
+        console.log('Analysis response:', response);
+        
+        // Check if response is valid
+        if (response && (response.recommendation || response.score !== undefined)) {
+            analysisProgress = null;
+            currentAnalysis = {
+                symbol: symbol,
+                ...response
+            };
+            showToast(`Анализ ${symbol} завершён!`, 'success');
+            haptic('success');
+        } else if (response && response.error) {
+            throw new Error(response.error);
+        } else {
+            console.error('Unexpected response format:', response);
+            throw new Error('Неверный формат ответа');
+        }
+        
         render();
     } catch (error) {
         clearInterval(progressInterval);
         analysisProgress = null;
-        showToast('Ошибка анализа', 'error');
+        console.error('Analysis error:', error);
+        showToast(`Ошибка: ${error.message || 'Неизвестная ошибка'}`, 'error');
         haptic('error');
         render();
     }
