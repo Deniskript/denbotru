@@ -16,7 +16,7 @@ from app.services.data_providers.coingecko import coingecko_provider
 from app.services.data_providers.bybit import bybit_provider
 
 # Import handlers
-from app.handlers import start, analysis, subscription
+from app.handlers import start, analysis, subscription, alerts
 
 # Import middlewares
 from app.middlewares.auth import AuthMiddleware
@@ -165,6 +165,7 @@ def setup_routers():
     dp.include_router(start.router)
     dp.include_router(analysis.router)
     dp.include_router(subscription.router)
+    dp.include_router(alerts.router)
     
     logger.info("Routers registered")
 
