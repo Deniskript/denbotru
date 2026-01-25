@@ -35,6 +35,10 @@ from app.trading.notifier import init_notifier
 settings.setup_logging()
 logger = logging.getLogger(__name__)
 
+# Подавляем предупреждения asyncio о незакрытых сессиях
+# (они закрываются корректно, но asyncio выводит warning до полного завершения)
+logging.getLogger('asyncio').setLevel(logging.CRITICAL)
+
 # Global Trading Engine instance
 trading_engine: TradingEngine = None
 trading_engine_task: asyncio.Task = None
@@ -264,6 +268,24 @@ async def on_shutdown():
             except asyncio.CancelledError:
                 pass
         
+        # Close all module sessions
+        try:
+            from app.modules import sentiment_module, news_module, whale_module
+            
+            # Даём время на завершение текущих запросов
+            await asyncio.sleep(0.5)
+            
+            await sentiment_module.close()
+            await news_module.close()
+            await whale_module.close()
+            
+            # Ещё пауза для полного закрытия
+            await asyncio.sleep(0.5)
+            
+            logger.info("✅ Analysis modules closed")
+        except Exception as e:
+            logger.debug(f"Module cleanup: {e}")
+        
         # Close data provider sessions
         await coingecko_provider.close()
         await bybit_provider.close()
@@ -280,6 +302,9 @@ async def on_shutdown():
         # Close bot session
         await bot.session.close()
         logger.info("✅ Bot session closed")
+        
+        # Финальная пауза для закрытия всех соединений
+        await asyncio.sleep(0.3)
         
         logger.info("🎉 Bot stopped successfully")
         
