@@ -171,3 +171,70 @@ async def get_signal(
     except Exception as e:
         logger.error(f"Error getting signal: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+# ==================== BRAIN / FILTER STATS ====================
+
+@router.get("/brain/filter-stats")
+async def get_filter_stats(user: TelegramUser = Depends(get_current_user)):
+    """Получить статистику фильтрации сигналов"""
+    try:
+        from app.trading.signal_generator import signal_generator
+        
+        stats = signal_generator.get_filter_stats()
+        
+        # Процент прохождения
+        total = stats.get("total_analyzed", 0)
+        passed = stats.get("passed", 0)
+        pass_rate = (passed / total * 100) if total > 0 else 0
+        
+        return {
+            "success": True,
+            "data": {
+                **stats,
+                "pass_rate_percent": round(pass_rate, 1)
+            }
+        }
+        
+    except Exception as e:
+        logger.error(f"Filter stats error: {e}")
+        return {"success": False, "error": str(e)}
+
+
+@router.get("/brain/cooldown/{symbol}")
+async def get_cooldown_status(
+    symbol: str,
+    user: TelegramUser = Depends(get_current_user)
+):
+    """Получить статус cooldown для символа"""
+    try:
+        from app.trading.signal_generator import signal_generator
+        
+        status = signal_generator.get_cooldown_status(symbol.upper())
+        
+        return {
+            "success": True,
+            "data": status
+        }
+        
+    except Exception as e:
+        logger.error(f"Cooldown status error: {e}")
+        return {"success": False, "error": str(e)}
+
+
+@router.post("/brain/reset-stats")
+async def reset_filter_stats(user: TelegramUser = Depends(get_current_user)):
+    """Сбросить статистику фильтрации"""
+    try:
+        from app.trading.signal_generator import signal_generator
+        
+        signal_generator.reset_filter_stats()
+        
+        return {
+            "success": True,
+            "message": "Filter stats reset"
+        }
+        
+    except Exception as e:
+        logger.error(f"Reset stats error: {e}")
+        return {"success": False, "error": str(e)}

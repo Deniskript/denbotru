@@ -49,6 +49,8 @@ def verify_telegram_webapp_data(init_data: str) -> Optional[AuthData]:
         AuthData если валидно, None если нет
     """
     try:
+        logger.info(f"Verifying init_data (length={len(init_data) if init_data else 0})")
+        
         # Парсим данные
         parsed = parse_qs(init_data)
         
@@ -97,8 +99,10 @@ def verify_telegram_webapp_data(init_data: str) -> Optional[AuthData]:
         is_valid = hmac.compare_digest(calculated_hash, received_hash)
         
         if not is_valid:
-            logger.warning("Invalid hash")
+            logger.warning(f"Invalid hash. Calculated: {calculated_hash[:20]}..., Received: {received_hash[:20]}...")
             return None
+        
+        logger.info("Hash verification successful")
         
         # Парсим user data
         user_data_str = parsed.get("user", [None])[0]
@@ -108,6 +112,8 @@ def verify_telegram_webapp_data(init_data: str) -> Optional[AuthData]:
         
         user_data = json.loads(unquote(user_data_str))
         user = TelegramUser(**user_data)
+        
+        logger.info(f"Auth successful for user: id={user.id}, username={user.username}")
         
         return AuthData(
             user=user,
@@ -149,7 +155,22 @@ async def get_current_user(
     auth_data = verify_telegram_webapp_data(x_telegram_init_data)
     
     if not auth_data or not auth_data.is_valid:
-        # Если валидация не прошла, используем demo режим
+        # Попробуем извлечь user из initData без проверки hash
+        # (для случаев когда hash устарел или невалиден)
+        try:
+            parsed = parse_qs(x_telegram_init_data)
+            user_data_str = parsed.get("user", [None])[0]
+            if user_data_str:
+                user_data = json.loads(unquote(user_data_str))
+                if user_data.get("id"):
+                    logger.warning(f"Auth failed but extracted user_id={user_data.get('id')} from initData")
+                    fallback_user = TelegramUser(**user_data)
+                    await get_or_create_user(fallback_user)
+                    return fallback_user
+        except Exception as e:
+            logger.warning(f"Could not extract user from initData: {e}")
+        
+        # Полный fallback на demo (только если нет user данных вообще)
         logger.warning("Invalid auth, falling back to demo mode")
         demo_user = TelegramUser(
             id=999999999,

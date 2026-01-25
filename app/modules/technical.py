@@ -1,307 +1,556 @@
 """
-Модуль 1: Technical Analysis (ПРОДВИНУТЫЙ)
-RSI, MACD, Bollinger Bands, Volume, Divergence, Patterns
+Technical Analysis Module - Multi-Timeframe Deep Analysis
+Анализ на 6 таймфреймах с 15+ индикаторами
 """
+
+import asyncio
 import logging
-from typing import Dict, Any, List, Optional, Tuple
-from dataclasses import dataclass
+from datetime import datetime
+from typing import Dict, List, Optional, Tuple, Any
+from dataclasses import dataclass, field
+from enum import Enum
+import numpy as np
+
 from .base import BaseModule, Signal, SignalType
 
 logger = logging.getLogger(__name__)
 
 
+class Timeframe(Enum):
+    M1 = "1"      # 1 минута - для скальпинга
+    M5 = "5"      # 5 минут
+    M15 = "15"    # 15 минут
+    H1 = "60"     # 1 час
+    H4 = "240"    # 4 часа
+    D1 = "D"      # 1 день
+
+
+class SignalStrength(Enum):
+    STRONG_BUY = "strong_buy"
+    BUY = "buy"
+    WEAK_BUY = "weak_buy"
+    NEUTRAL = "neutral"
+    WEAK_SELL = "weak_sell"
+    SELL = "sell"
+    STRONG_SELL = "strong_sell"
+
+
 @dataclass
-class TechnicalIndicators:
-    """Все технические индикаторы"""
-    # Цена
-    current_price: float = 0
-    price_change_1h: float = 0
-    price_change_24h: float = 0
-    
-    # RSI
-    rsi_14: float = 50
-    rsi_7: float = 50
-    rsi_divergence: str = "none"  # bullish / bearish / none
-    
-    # MACD
-    macd_line: float = 0
-    macd_signal: float = 0
-    macd_histogram: float = 0
-    macd_crossover: str = "none"  # bullish / bearish / none
-    
-    # Moving Averages
-    ma_20: float = 0
-    ma_50: float = 0
-    ma_200: float = 0
-    ema_12: float = 0
-    ema_26: float = 0
-    price_vs_ma200: str = "above"  # above / below
-    ma_trend: str = "neutral"  # bullish / bearish / neutral
-    
-    # Bollinger Bands
-    bb_upper: float = 0
-    bb_middle: float = 0
-    bb_lower: float = 0
-    bb_width: float = 0
-    bb_position: str = "middle"  # upper / middle / lower / outside_upper / outside_lower
-    
-    # Volume
-    volume_current: float = 0
-    volume_average: float = 0
-    volume_ratio: float = 1.0  # current / average
-    volume_trend: str = "normal"  # high / low / normal
-    
-    # ATR (Volatility)
-    atr_14: float = 0
-    atr_percent: float = 0
-    volatility: str = "normal"  # high / low / normal
-    
-    # Support / Resistance
-    support_1: float = 0
-    support_2: float = 0
-    resistance_1: float = 0
-    resistance_2: float = 0
-    nearest_support_distance: float = 0
-    nearest_resistance_distance: float = 0
-    
-    # Patterns
-    pattern_detected: str = "none"
-    pattern_type: str = "none"  # bullish / bearish / none
-    
-    # Trend
-    overall_trend: str = "neutral"  # strong_bullish / bullish / neutral / bearish / strong_bearish
+class IndicatorResult:
+    name: str
+    value: float
+    signal: SignalStrength
+    weight: float = 1.0
+    description: str = ""
+
+
+@dataclass
+class TimeframeAnalysis:
+    timeframe: Timeframe
+    trend: str  # "bullish", "bearish", "neutral"
+    strength: float  # 0-100
+    indicators: List[IndicatorResult] = field(default_factory=list)
+    support_levels: List[float] = field(default_factory=list)
+    resistance_levels: List[float] = field(default_factory=list)
+    patterns: List[str] = field(default_factory=list)
+    extended_data: Dict = field(default_factory=dict)  # Расширенные данные для стратегий
 
 
 class TechnicalModule(BaseModule):
-    """Продвинутый модуль технического анализа"""
+    """
+    Продвинутый технический анализ на множественных таймфреймах
+    """
     
     name = "technical"
     weight = 0.30
     
-    def __init__(self, data_provider):
-        self.provider = data_provider
-    
-    async def get_data(self, symbol: str) -> Dict[str, Any]:
-        """Получить все данные для технического анализа"""
-        # Получаем свечи разных таймфреймов
-        klines_1h = await self.provider.get_klines(symbol, interval="1h", limit=200)
-        klines_4h = await self.provider.get_klines(symbol, interval="4h", limit=100)
-        klines_1d = await self.provider.get_klines(symbol, interval="1d", limit=100)
-        
-        if not klines_1h:
-            return {}
-        
-        # Извлекаем данные
-        closes = [k["close"] for k in klines_1h]
-        highs = [k["high"] for k in klines_1h]
-        lows = [k["low"] for k in klines_1h]
-        volumes = [k["volume"] for k in klines_1h]
-        
-        closes_4h = [k["close"] for k in klines_4h] if klines_4h else closes
-        closes_1d = [k["close"] for k in klines_1d] if klines_1d else closes
-        
-        indicators = TechnicalIndicators()
-        
-        # === ЦЕНА ===
-        indicators.current_price = closes[-1]
-        if len(closes) > 1 and closes[-2] != 0:
-            indicators.price_change_1h = ((closes[-1] - closes[-2]) / closes[-2]) * 100
-        if len(closes) > 24 and closes[-24] != 0:
-            indicators.price_change_24h = ((closes[-1] - closes[-24]) / closes[-24]) * 100
-        
-        # === RSI ===
-        indicators.rsi_14 = self._calculate_rsi(closes, 14)
-        indicators.rsi_7 = self._calculate_rsi(closes, 7)
-        indicators.rsi_divergence = self._detect_rsi_divergence(closes, indicators.rsi_14)
-        
-        # === MACD ===
-        macd_data = self._calculate_macd(closes)
-        indicators.macd_line = macd_data["macd"]
-        indicators.macd_signal = macd_data["signal"]
-        indicators.macd_histogram = macd_data["histogram"]
-        indicators.macd_crossover = macd_data["crossover"]
-        
-        # === MOVING AVERAGES ===
-        indicators.ma_20 = self._calculate_sma(closes, 20)
-        indicators.ma_50 = self._calculate_sma(closes, 50)
-        indicators.ma_200 = self._calculate_sma(closes_1d, 200) if len(closes_1d) >= 200 else self._calculate_sma(closes, 200)
-        indicators.ema_12 = self._calculate_ema(closes, 12)
-        indicators.ema_26 = self._calculate_ema(closes, 26)
-        
-        if indicators.ma_200 > 0:
-            indicators.price_vs_ma200 = "above" if closes[-1] > indicators.ma_200 else "below"
-        
-        indicators.ma_trend = self._analyze_ma_trend(
-            closes[-1], indicators.ma_20, indicators.ma_50, indicators.ma_200
-        )
-        
-        # === BOLLINGER BANDS ===
-        bb_data = self._calculate_bollinger_bands(closes, 20, 2)
-        indicators.bb_upper = bb_data["upper"]
-        indicators.bb_middle = bb_data["middle"]
-        indicators.bb_lower = bb_data["lower"]
-        indicators.bb_width = bb_data["width"]
-        indicators.bb_position = self._get_bb_position(closes[-1], bb_data)
-        
-        # === VOLUME ===
-        indicators.volume_current = volumes[-1] if volumes else 0
-        if volumes:
-            indicators.volume_average = sum(volumes[-20:]) / 20 if len(volumes) >= 20 else sum(volumes) / len(volumes)
-        indicators.volume_ratio = indicators.volume_current / indicators.volume_average if indicators.volume_average > 0 else 1
-        indicators.volume_trend = self._analyze_volume(indicators.volume_ratio)
-        
-        # === ATR (Volatility) ===
-        indicators.atr_14 = self._calculate_atr(highs, lows, closes, 14)
-        indicators.atr_percent = (indicators.atr_14 / closes[-1]) * 100 if closes[-1] > 0 else 0
-        indicators.volatility = self._analyze_volatility(indicators.atr_percent)
-        
-        # === SUPPORT / RESISTANCE ===
-        supports, resistances = self._find_support_resistance(highs, lows, closes)
-        if len(supports) >= 2:
-            indicators.support_1 = supports[0]
-            indicators.support_2 = supports[1]
-        if len(resistances) >= 2:
-            indicators.resistance_1 = resistances[0]
-            indicators.resistance_2 = resistances[1]
-        
-        if indicators.support_1 > 0:
-            indicators.nearest_support_distance = ((closes[-1] - indicators.support_1) / closes[-1]) * 100
-        if indicators.resistance_1 > 0:
-            indicators.nearest_resistance_distance = ((indicators.resistance_1 - closes[-1]) / closes[-1]) * 100
-        
-        # === PATTERNS ===
-        pattern = self._detect_candlestick_patterns(klines_1h[-10:])
-        indicators.pattern_detected = pattern["name"]
-        indicators.pattern_type = pattern["type"]
-        
-        # === OVERALL TREND ===
-        indicators.overall_trend = self._determine_overall_trend(indicators)
-        
-        return {
-            "indicators": indicators,
-            "raw": {
-                "closes": closes[-50:],
-                "highs": highs[-50:],
-                "lows": lows[-50:],
-                "volumes": volumes[-50:]
-            }
+    # Веса таймфреймов для разных режимов
+    TIMEFRAME_WEIGHTS = {
+        "SCALPING": {
+            Timeframe.M1: 0.30,
+            Timeframe.M5: 0.30,
+            Timeframe.M15: 0.20,
+            Timeframe.H1: 0.15,
+            Timeframe.H4: 0.05,
+            Timeframe.D1: 0.00
+        },
+        "SWING": {
+            Timeframe.M1: 0.05,
+            Timeframe.M5: 0.10,
+            Timeframe.M15: 0.15,
+            Timeframe.H1: 0.30,
+            Timeframe.H4: 0.25,
+            Timeframe.D1: 0.15
+        },
+        "HOLD": {
+            Timeframe.M1: 0.00,
+            Timeframe.M5: 0.00,
+            Timeframe.M15: 0.05,
+            Timeframe.H1: 0.15,
+            Timeframe.H4: 0.30,
+            Timeframe.D1: 0.50
         }
+    }
     
-    async def analyze(self, symbol: str) -> Signal:
-        """Выполнить полный технический анализ"""
-        data = await self.get_data(symbol)
+    # Веса индикаторов
+    INDICATOR_WEIGHTS = {
+        "rsi": 1.5,
+        "macd": 1.5,
+        "ema_cross": 1.3,
+        "bollinger": 1.2,
+        "volume": 1.4,
+        "atr": 0.8,
+        "stochastic": 1.1,
+        "adx": 1.2,
+        "mfi": 1.0,
+        "cci": 0.9,
+        "williams_r": 0.9,
+        "obv": 1.0,
+        "pivot_points": 1.2
+    }
+    
+    def __init__(self, data_provider=None):
+        self.data_provider = data_provider
+        self.trading_mode = "SWING"
+        # Хранение предыдущих значений для дивергенций
+        self._prev_values: Dict[str, Dict] = {}  # {symbol: {rsi_14: x, macd_hist: y, ...}}
+    
+    async def analyze(self, symbol: str, trading_mode: str = None) -> Signal:
+        """
+        Полный технический анализ - возвращает Signal для совместимости
+        """
+        if trading_mode:
+            self.trading_mode = trading_mode
         
-        if not data:
-            return Signal(
-                source=self.name,
-                symbol=symbol,
-                signal_type=SignalType.NEUTRAL,
-                confidence=0.0,
-                reason="Нет данных для анализа",
-                data={}
-            )
+        result = await self.deep_analyze(symbol, self.trading_mode)
         
-        indicators: TechnicalIndicators = data["indicators"]
-        
-        # Собираем сигналы от каждого индикатора
-        signals = []
-        reasons = []
-        
-        # --- RSI ---
-        rsi_signal, rsi_reason = self._analyze_rsi(indicators)
-        signals.append(rsi_signal)
-        reasons.append(rsi_reason)
-        
-        # --- MACD ---
-        macd_signal, macd_reason = self._analyze_macd(indicators)
-        signals.append(macd_signal)
-        reasons.append(macd_reason)
-        
-        # --- Moving Averages ---
-        ma_signal, ma_reason = self._analyze_moving_averages(indicators)
-        signals.append(ma_signal)
-        reasons.append(ma_reason)
-        
-        # --- Bollinger Bands ---
-        bb_signal, bb_reason = self._analyze_bollinger(indicators)
-        signals.append(bb_signal)
-        reasons.append(bb_reason)
-        
-        # --- Volume ---
-        vol_signal, vol_reason = self._analyze_volume_signal(indicators)
-        signals.append(vol_signal)
-        reasons.append(vol_reason)
-        
-        # --- Divergence ---
-        if indicators.rsi_divergence != "none":
-            if indicators.rsi_divergence == "bullish":
-                signals.append(1.5)  # Сильный сигнал
-                reasons.append("🔥 Бычья дивергенция RSI!")
-            else:
-                signals.append(-1.5)
-                reasons.append("⚠️ Медвежья дивергенция RSI!")
-        
-        # --- Patterns ---
-        if indicators.pattern_detected != "none":
-            pattern_weight = 1.2 if indicators.pattern_type == "bullish" else -1.2
-            signals.append(pattern_weight)
-            reasons.append(f"📊 Паттерн: {indicators.pattern_detected}")
-        
-        # Рассчитываем итоговый сигнал
-        avg_signal = sum(signals) / len(signals) if signals else 0
-        
-        if avg_signal > 0.5:
+        # Конвертируем в Signal
+        if result["signal_type"] == "bullish":
             signal_type = SignalType.BULLISH
-        elif avg_signal < -0.5:
+        elif result["signal_type"] == "bearish":
             signal_type = SignalType.BEARISH
         else:
             signal_type = SignalType.NEUTRAL
-        
-        confidence = min(abs(avg_signal) / 2 + 0.3, 0.95)
-        
-        # Формируем данные для вывода
-        output_data = {
-            "price": indicators.current_price,
-            "rsi_14": round(indicators.rsi_14, 1),
-            "macd_histogram": round(indicators.macd_histogram, 4),
-            "ma_trend": indicators.ma_trend,
-            "bb_position": indicators.bb_position,
-            "volume_ratio": round(indicators.volume_ratio, 2),
-            "volatility": indicators.volatility,
-            "support_1": round(indicators.support_1, 2),
-            "resistance_1": round(indicators.resistance_1, 2),
-            "overall_trend": indicators.overall_trend,
-            "divergence": indicators.rsi_divergence,
-            "pattern": indicators.pattern_detected
-        }
         
         return Signal(
             source=self.name,
             symbol=symbol,
             signal_type=signal_type,
-            confidence=confidence,
-            reason=" | ".join([r for r in reasons if r]),
-            data=output_data
+            confidence=result["confidence"],
+            reason=result.get("recommendation", "HOLD"),
+            data=result.get("data", {})
         )
     
-    # ==================== РАСЧЁТ ИНДИКАТОРОВ ====================
+    async def get_data(self, symbol: str) -> Dict[str, Any]:
+        """Получить сырые данные для анализа"""
+        result = await self.deep_analyze(symbol, self.trading_mode)
+        return result.get("data", {})
     
-    def _calculate_rsi(self, closes: List[float], period: int = 14) -> float:
-        """RSI (Relative Strength Index)"""
+    async def deep_analyze(self, symbol: str, trading_mode: str = "SWING") -> Dict:
+        """
+        Глубокий технический анализ на всех таймфреймах
+        """
+        logger.info(f"Starting deep technical analysis for {symbol}, mode={trading_mode}")
+        
+        # Получаем провайдер если не передан
+        if not self.data_provider:
+            from app.services.data_providers.bybit import BybitProvider
+            self.data_provider = BybitProvider()
+        
+        try:
+            # Анализ на каждом таймфрейме параллельно
+            timeframes_to_analyze = self._get_timeframes_for_mode(trading_mode)
+            
+            tasks = [
+                self._analyze_timeframe(symbol, tf)
+                for tf in timeframes_to_analyze
+            ]
+            
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+            
+            # Фильтруем ошибки
+            tf_analyses = []
+            for i, result in enumerate(results):
+                if isinstance(result, Exception):
+                    logger.error(f"Timeframe {timeframes_to_analyze[i].value} error: {result}")
+                elif result:
+                    tf_analyses.append(result)
+            
+            if not tf_analyses:
+                return self._empty_result()
+            
+            # Агрегируем результаты
+            final_result = self._aggregate_timeframes(tf_analyses, trading_mode)
+            
+            logger.info(f"Technical analysis complete: {final_result['signal_type']}, score={final_result['score']:.1f}")
+            
+            return final_result
+            
+        except Exception as e:
+            logger.error(f"Technical analysis error: {e}")
+            return self._empty_result()
+        finally:
+            # Закрываем сессию если мы её создали
+            if self.data_provider and hasattr(self.data_provider, 'close'):
+                try:
+                    await self.data_provider.close()
+                except Exception:
+                    pass
+    
+    def _get_timeframes_for_mode(self, mode: str) -> List[Timeframe]:
+        """Получить таймфреймы для режима"""
+        weights = self.TIMEFRAME_WEIGHTS.get(mode, self.TIMEFRAME_WEIGHTS["SWING"])
+        return [tf for tf, weight in weights.items() if weight > 0]
+    
+    async def _analyze_timeframe(self, symbol: str, timeframe: Timeframe) -> Optional[TimeframeAnalysis]:
+        """Анализ одного таймфрейма"""
+        logger.debug(f"Analyzing {symbol} on {timeframe.value}")
+        
+        try:
+            # Получить свечи
+            limit = 200 if timeframe in [Timeframe.H4, Timeframe.D1] else 100
+            klines = await self.data_provider.get_klines(
+                symbol=symbol,
+                interval=timeframe.value,
+                limit=limit
+            )
+            
+            if not klines or len(klines) < 30:
+                logger.warning(f"Not enough klines for {symbol} on {timeframe.value}: {len(klines) if klines else 0}")
+                return TimeframeAnalysis(
+                    timeframe=timeframe,
+                    trend="neutral",
+                    strength=50
+                )
+            
+            # Преобразуем в numpy arrays
+            closes = np.array([float(k.get('close', 0)) for k in klines])
+            highs = np.array([float(k.get('high', 0)) for k in klines])
+            lows = np.array([float(k.get('low', 0)) for k in klines])
+            opens = np.array([float(k.get('open', 0)) for k in klines])
+            volumes = np.array([float(k.get('volume', 0)) for k in klines])
+            
+            current_price = closes[-1]
+            
+            # Рассчитываем все индикаторы
+            indicators = []
+            
+            # 1. RSI (несколько периодов)
+            rsi_14 = self._calculate_rsi(closes, 14)
+            rsi_7 = self._calculate_rsi(closes, 7)
+            
+            indicators.append(IndicatorResult(
+                name="RSI 14",
+                value=rsi_14,
+                signal=self._rsi_signal(rsi_14),
+                weight=self.INDICATOR_WEIGHTS["rsi"],
+                description=self._rsi_description(rsi_14)
+            ))
+            
+            indicators.append(IndicatorResult(
+                name="RSI 7",
+                value=rsi_7,
+                signal=self._rsi_signal(rsi_7),
+                weight=self.INDICATOR_WEIGHTS["rsi"] * 0.7,
+                description=f"Быстрый RSI: {rsi_7:.1f}"
+            ))
+            
+            # 2. MACD
+            macd_line, signal_line, histogram = self._calculate_macd(closes)
+            macd_signal = self._macd_signal(macd_line, signal_line, histogram)
+            
+            indicators.append(IndicatorResult(
+                name="MACD",
+                value=histogram,
+                signal=macd_signal,
+                weight=self.INDICATOR_WEIGHTS["macd"],
+                description=self._macd_description(macd_line, signal_line, histogram)
+            ))
+            
+            # 3. EMA Crossovers
+            ema_9 = self._calculate_ema(closes, 9)
+            ema_21 = self._calculate_ema(closes, 21)
+            ema_50 = self._calculate_ema(closes, 50)
+            ema_100 = self._calculate_ema(closes, 100) if len(closes) >= 100 else ema_50
+            ema_200 = self._calculate_ema(closes, 200) if len(closes) >= 200 else None
+            
+            ema_result = self._ema_analysis(current_price, ema_9, ema_21, ema_50, ema_100, ema_200)
+            
+            indicators.append(IndicatorResult(
+                name="EMA Analysis",
+                value=ema_result['score'],
+                signal=ema_result['signal'],
+                weight=self.INDICATOR_WEIGHTS["ema_cross"],
+                description=ema_result['description']
+            ))
+            
+            # 4. Bollinger Bands
+            bb_upper, bb_middle, bb_lower = self._calculate_bollinger(closes, 20, 2)
+            bb_result = self._bollinger_analysis(current_price, bb_upper, bb_middle, bb_lower)
+            
+            indicators.append(IndicatorResult(
+                name="Bollinger Bands",
+                value=bb_result['position'],
+                signal=bb_result['signal'],
+                weight=self.INDICATOR_WEIGHTS["bollinger"],
+                description=bb_result['description']
+            ))
+            
+            # 5. Volume Analysis
+            volume_result = self._volume_analysis(volumes, closes)
+            
+            indicators.append(IndicatorResult(
+                name="Volume",
+                value=volume_result['ratio'],
+                signal=volume_result['signal'],
+                weight=self.INDICATOR_WEIGHTS["volume"],
+                description=volume_result['description']
+            ))
+            
+            # 6. ATR (Volatility)
+            atr = self._calculate_atr(highs, lows, closes, 14)
+            atr_percent = (atr / current_price) * 100 if current_price > 0 else 0
+            
+            indicators.append(IndicatorResult(
+                name="ATR",
+                value=atr,
+                signal=SignalStrength.NEUTRAL,
+                weight=self.INDICATOR_WEIGHTS["atr"],
+                description=f"Волатильность: {atr_percent:.2f}% ({'высокая' if atr_percent > 3 else 'нормальная' if atr_percent > 1.5 else 'низкая'})"
+            ))
+            
+            # 7. Stochastic
+            stoch_k, stoch_d = self._calculate_stochastic(highs, lows, closes, 14, 3)
+            stoch_signal = self._stochastic_signal(stoch_k, stoch_d)
+            
+            indicators.append(IndicatorResult(
+                name="Stochastic",
+                value=stoch_k,
+                signal=stoch_signal,
+                weight=self.INDICATOR_WEIGHTS["stochastic"],
+                description=self._stochastic_description(stoch_k, stoch_d)
+            ))
+            
+            # 8. ADX
+            adx = self._calculate_adx(highs, lows, closes, 14)
+            
+            indicators.append(IndicatorResult(
+                name="ADX",
+                value=adx,
+                signal=SignalStrength.NEUTRAL,
+                weight=self.INDICATOR_WEIGHTS["adx"],
+                description=f"Сила тренда: {adx:.1f} ({'сильный' if adx > 25 else 'слабый'})"
+            ))
+            
+            # 9. MFI
+            mfi = self._calculate_mfi(highs, lows, closes, volumes, 14)
+            
+            indicators.append(IndicatorResult(
+                name="MFI",
+                value=mfi,
+                signal=self._mfi_signal(mfi),
+                weight=self.INDICATOR_WEIGHTS["mfi"],
+                description=f"Money Flow: {mfi:.1f}"
+            ))
+            
+            # 10. CCI
+            cci = self._calculate_cci(highs, lows, closes, 20)
+            
+            indicators.append(IndicatorResult(
+                name="CCI",
+                value=cci,
+                signal=self._cci_signal(cci),
+                weight=self.INDICATOR_WEIGHTS["cci"],
+                description=f"CCI: {cci:.1f}"
+            ))
+            
+            # 11. Williams %R
+            williams_r = self._calculate_williams_r(highs, lows, closes, 14)
+            
+            indicators.append(IndicatorResult(
+                name="Williams %R",
+                value=williams_r,
+                signal=self._williams_signal(williams_r),
+                weight=self.INDICATOR_WEIGHTS["williams_r"],
+                description=f"Williams %R: {williams_r:.1f}"
+            ))
+            
+            # 12. OBV
+            obv_trend = self._calculate_obv_trend(closes, volumes)
+            
+            indicators.append(IndicatorResult(
+                name="OBV",
+                value=obv_trend['slope'],
+                signal=obv_trend['signal'],
+                weight=self.INDICATOR_WEIGHTS["obv"],
+                description=obv_trend['description']
+            ))
+            
+            # 13. Pivot Points
+            pivots = self._calculate_pivot_points(highs, lows, closes)
+            
+            indicators.append(IndicatorResult(
+                name="Pivot Points",
+                value=pivots['position_score'],
+                signal=pivots['signal'],
+                weight=self.INDICATOR_WEIGHTS["pivot_points"],
+                description=pivots['description']
+            ))
+            
+            # Уровни поддержки/сопротивления
+            support_levels = self._find_support_levels(lows, closes, current_price)
+            resistance_levels = self._find_resistance_levels(highs, closes, current_price)
+            
+            # Свечные паттерны
+            patterns = self._find_candlestick_patterns(opens, highs, lows, closes)
+            
+            # ============ СОХРАНЯЕМ ВСЕ ДАННЫЕ ДЛЯ СТРАТЕГИЙ ============
+            
+            # VWAP
+            vwap = self._calculate_vwap(highs, lows, closes, volumes)
+            
+            # Swing High/Low (последние 20 свечей)
+            swing_high = float(np.max(highs[-20:])) if len(highs) >= 20 else float(np.max(highs))
+            swing_low = float(np.min(lows[-20:])) if len(lows) >= 20 else float(np.min(lows))
+            
+            # Price trend short (последние 5 свечей)
+            if len(closes) >= 5:
+                price_change_5 = (closes[-1] - closes[-5]) / closes[-5] * 100
+                if price_change_5 > 1:
+                    price_trend_short = "up"
+                elif price_change_5 < -1:
+                    price_trend_short = "down"
+                else:
+                    price_trend_short = "neutral"
+            else:
+                price_trend_short = "neutral"
+            
+            # OBV trend как string
+            obv_result = self._calculate_obv_trend(closes, volumes)
+            if obv_result['slope'] > 0.1:
+                obv_trend_str = "up"
+            elif obv_result['slope'] < -0.1:
+                obv_trend_str = "down"
+            else:
+                obv_trend_str = "neutral"
+            
+            # Получаем предыдущие значения для этого символа
+            prev = self._prev_values.get(symbol, {})
+            
+            # Сохраняем текущие как предыдущие для следующего вызова
+            self._prev_values[symbol] = {
+                "rsi_14": rsi_14,
+                "rsi_7": rsi_7,
+                "macd_histogram": histogram,
+                "obv_slope": obv_result['slope'],
+                "price": current_price
+            }
+            
+            # Предыдущие значения (или текущие если первый вызов)
+            rsi_14_prev = prev.get("rsi_14", rsi_14)
+            rsi_7_prev = prev.get("rsi_7", rsi_7)
+            macd_histogram_prev = prev.get("macd_histogram", histogram)
+            
+            # Формируем расширенные данные для TimeframeAnalysis
+            extended_data = {
+                # Цена
+                "current_price": current_price,
+                "price_trend_short": price_trend_short,
+                "swing_high": swing_high,
+                "swing_low": swing_low,
+                
+                # VWAP
+                "vwap": vwap,
+                "vwap_distance_percent": ((current_price - vwap) / vwap * 100) if vwap else 0,
+                
+                # RSI
+                "rsi_14": rsi_14,
+                "rsi_14_prev": rsi_14_prev,
+                "rsi_7": rsi_7,
+                "rsi_7_prev": rsi_7_prev,
+                
+                # MACD
+                "macd_line": macd_line,
+                "macd_signal": signal_line,
+                "macd_histogram": histogram,
+                "macd_histogram_prev": macd_histogram_prev,
+                
+                # EMA (все отдельно)
+                "ema_9": ema_9,
+                "ema_21": ema_21,
+                "ema_50": ema_50,
+                "ema_100": ema_100,
+                "ema_200": ema_200 if ema_200 else ema_100,
+                
+                # Bollinger
+                "bb_upper": bb_upper,
+                "bb_middle": bb_middle,
+                "bb_lower": bb_lower,
+                
+                # Volume
+                "volume_ratio": volume_result['ratio'],
+                "volume_signal": volume_result['signal'].value,
+                
+                # ATR
+                "atr": atr,
+                "atr_percent": atr_percent,
+                
+                # Stochastic
+                "stoch_k": stoch_k,
+                "stoch_d": stoch_d,
+                
+                # ADX
+                "adx": adx,
+                
+                # MFI
+                "mfi": mfi,
+                
+                # OBV
+                "obv_trend": obv_trend_str,  # STRING для стратегий
+                "obv_slope": obv_result['slope'],
+                
+                # Pivot Points
+                "pivot": pivots.get('pivot', 0),
+                "pivot_r1": pivots.get('r1', 0),
+                "pivot_r2": pivots.get('r2', 0),
+                "pivot_s1": pivots.get('s1', 0),
+                "pivot_s2": pivots.get('s2', 0),
+            }
+            
+            # Определяем тренд и силу
+            trend, strength = self._determine_trend(indicators, adx)
+            
+            # Создаём TimeframeAnalysis с расширенными данными
+            analysis = TimeframeAnalysis(
+                timeframe=timeframe,
+                trend=trend,
+                strength=strength,
+                indicators=indicators,
+                support_levels=support_levels,
+                resistance_levels=resistance_levels,
+                patterns=patterns,
+                extended_data=extended_data
+            )
+            
+            return analysis
+            
+        except Exception as e:
+            logger.error(f"Error analyzing {symbol} on {timeframe.value}: {e}")
+            return None
+    
+    # ==================== ИНДИКАТОРЫ ====================
+    
+    def _calculate_rsi(self, closes: np.ndarray, period: int) -> float:
+        """RSI calculation"""
         if len(closes) < period + 1:
             return 50.0
         
-        deltas = [closes[i] - closes[i-1] for i in range(1, len(closes))]
-        gains = [d if d > 0 else 0 for d in deltas]
-        losses = [-d if d < 0 else 0 for d in deltas]
+        deltas = np.diff(closes)
+        gains = np.where(deltas > 0, deltas, 0)
+        losses = np.where(deltas < 0, -deltas, 0)
         
-        # Используем EMA для сглаживания (более точный RSI)
-        avg_gain = sum(gains[:period]) / period
-        avg_loss = sum(losses[:period]) / period
-        
-        for i in range(period, len(gains)):
-            avg_gain = (avg_gain * (period - 1) + gains[i]) / period
-            avg_loss = (avg_loss * (period - 1) + losses[i]) / period
+        avg_gain = np.mean(gains[-period:])
+        avg_loss = np.mean(losses[-period:])
         
         if avg_loss == 0:
             return 100.0
@@ -309,379 +558,868 @@ class TechnicalModule(BaseModule):
         rs = avg_gain / avg_loss
         rsi = 100 - (100 / (1 + rs))
         
-        return rsi
+        return float(rsi)
     
-    def _calculate_sma(self, data: List[float], period: int) -> float:
-        """Simple Moving Average"""
-        if len(data) < period:
-            return 0.0
-        return sum(data[-period:]) / period
+    def _rsi_signal(self, rsi: float) -> SignalStrength:
+        """RSI signal"""
+        if rsi <= 20:
+            return SignalStrength.STRONG_BUY
+        elif rsi <= 30:
+            return SignalStrength.BUY
+        elif rsi <= 40:
+            return SignalStrength.WEAK_BUY
+        elif rsi <= 60:
+            return SignalStrength.NEUTRAL
+        elif rsi <= 70:
+            return SignalStrength.WEAK_SELL
+        elif rsi <= 80:
+            return SignalStrength.SELL
+        else:
+            return SignalStrength.STRONG_SELL
     
-    def _calculate_ema(self, data: List[float], period: int) -> float:
-        """Exponential Moving Average"""
+    def _rsi_description(self, rsi: float) -> str:
+        """RSI description"""
+        if rsi <= 30:
+            return f"RSI {rsi:.1f} - Перепроданность, возможен отскок"
+        elif rsi >= 70:
+            return f"RSI {rsi:.1f} - Перекупленность, возможна коррекция"
+        else:
+            return f"RSI {rsi:.1f} - Нейтральная зона"
+    
+    def _calculate_macd(self, closes: np.ndarray, fast: int = 12, slow: int = 26, signal: int = 9) -> Tuple[float, float, float]:
+        """MACD calculation"""
+        if len(closes) < slow:
+            return 0.0, 0.0, 0.0
+        
+        ema_fast = self._calculate_ema(closes, fast)
+        ema_slow = self._calculate_ema(closes, slow)
+        
+        macd_line = ema_fast - ema_slow
+        
+        # Signal line
+        macd_values = []
+        for i in range(slow - 1, len(closes)):
+            ema_f = self._calculate_ema(closes[:i+1], fast)
+            ema_s = self._calculate_ema(closes[:i+1], slow)
+            macd_values.append(ema_f - ema_s)
+        
+        if len(macd_values) >= signal:
+            signal_line = self._calculate_ema(np.array(macd_values), signal)
+        else:
+            signal_line = macd_line
+        
+        histogram = macd_line - signal_line
+        
+        return macd_line, signal_line, histogram
+    
+    def _macd_signal(self, macd_line: float, signal_line: float, histogram: float) -> SignalStrength:
+        """MACD signal"""
+        if macd_line > signal_line and histogram > 0:
+            if histogram > abs(macd_line) * 0.1:
+                return SignalStrength.STRONG_BUY
+            return SignalStrength.BUY
+        elif macd_line < signal_line and histogram < 0:
+            if abs(histogram) > abs(macd_line) * 0.1:
+                return SignalStrength.STRONG_SELL
+            return SignalStrength.SELL
+        else:
+            return SignalStrength.NEUTRAL
+    
+    def _macd_description(self, macd_line: float, signal_line: float, histogram: float) -> str:
+        """MACD description"""
+        if macd_line > signal_line:
+            trend = "бычий"
+        else:
+            trend = "медвежий"
+        
+        hist_dir = "растёт" if histogram > 0 else "падает"
+        return f"MACD {trend}, гистограмма {hist_dir}"
+    
+    def _calculate_ema(self, data: np.ndarray, period: int) -> float:
+        """EMA calculation"""
         if len(data) < period:
-            return 0.0
+            return float(data[-1]) if len(data) > 0 else 0.0
         
         multiplier = 2 / (period + 1)
-        ema = sum(data[:period]) / period  # Начальное SMA
+        ema = float(data[0])
         
-        for price in data[period:]:
-            ema = (price - ema) * multiplier + ema
+        for price in data[1:]:
+            ema = (float(price) * multiplier) + (ema * (1 - multiplier))
         
         return ema
     
-    def _calculate_macd(self, closes: List[float]) -> Dict[str, Any]:
-        """MACD (Moving Average Convergence Divergence)"""
-        if len(closes) < 26:
-            return {"macd": 0, "signal": 0, "histogram": 0, "crossover": "none"}
+    def _ema_analysis(self, price: float, ema_9: float, ema_21: float, ema_50: float, ema_100: float, ema_200: Optional[float]) -> Dict:
+        """EMA analysis"""
+        score = 0
+        signals = []
         
-        ema_12 = self._calculate_ema(closes, 12)
-        ema_26 = self._calculate_ema(closes, 26)
-        macd_line = ema_12 - ema_26
+        if price > ema_9:
+            score += 1
+            signals.append("цена > EMA9")
+        else:
+            score -= 1
         
-        # Для сигнальной линии нужна история MACD
-        macd_history = []
-        for i in range(26, len(closes)):
-            e12 = self._calculate_ema(closes[:i+1], 12)
-            e26 = self._calculate_ema(closes[:i+1], 26)
-            macd_history.append(e12 - e26)
+        if price > ema_21:
+            score += 1
+        else:
+            score -= 1
         
-        signal_line = self._calculate_ema(macd_history, 9) if len(macd_history) >= 9 else macd_line
-        histogram = macd_line - signal_line
+        if price > ema_50:
+            score += 2
+            signals.append("цена > EMA50")
+        else:
+            score -= 2
         
-        # Определяем пересечение
-        crossover = "none"
-        if len(macd_history) >= 2:
-            prev_histogram = macd_history[-2] - self._calculate_ema(macd_history[:-1], 9)
-            if prev_histogram < 0 and histogram > 0:
-                crossover = "bullish"
-            elif prev_histogram > 0 and histogram < 0:
-                crossover = "bearish"
+        if ema_200:
+            if price > ema_200:
+                score += 2
+                signals.append("выше EMA200")
+            else:
+                score -= 2
+                signals.append("ниже EMA200")
+        
+        # EMA alignment
+        if ema_9 > ema_21 > ema_50:
+            score += 2
+            signals.append("EMA бычий порядок")
+        elif ema_9 < ema_21 < ema_50:
+            score -= 2
+            signals.append("EMA медвежий порядок")
+        
+        # Signal
+        if score >= 5:
+            signal = SignalStrength.STRONG_BUY
+        elif score >= 3:
+            signal = SignalStrength.BUY
+        elif score >= 1:
+            signal = SignalStrength.WEAK_BUY
+        elif score <= -5:
+            signal = SignalStrength.STRONG_SELL
+        elif score <= -3:
+            signal = SignalStrength.SELL
+        elif score <= -1:
+            signal = SignalStrength.WEAK_SELL
+        else:
+            signal = SignalStrength.NEUTRAL
         
         return {
-            "macd": macd_line,
-            "signal": signal_line,
-            "histogram": histogram,
-            "crossover": crossover
+            "score": score,
+            "signal": signal,
+            "description": ", ".join(signals[:3])
         }
     
-    def _calculate_bollinger_bands(self, closes: List[float], period: int = 20, std_dev: float = 2) -> Dict:
+    def _calculate_bollinger(self, closes: np.ndarray, period: int = 20, std_dev: int = 2) -> Tuple[float, float, float]:
         """Bollinger Bands"""
         if len(closes) < period:
-            return {"upper": 0, "middle": 0, "lower": 0, "width": 0}
+            return float(closes[-1]), float(closes[-1]), float(closes[-1])
         
-        middle = self._calculate_sma(closes, period)
+        sma = np.mean(closes[-period:])
+        std = np.std(closes[-period:])
         
-        # Стандартное отклонение
-        squared_diff = [(x - middle) ** 2 for x in closes[-period:]]
-        std = (sum(squared_diff) / period) ** 0.5
+        upper = sma + (std * std_dev)
+        lower = sma - (std * std_dev)
         
-        upper = middle + (std * std_dev)
-        lower = middle - (std * std_dev)
-        width = ((upper - lower) / middle) * 100  # В процентах
+        return float(upper), float(sma), float(lower)
+    
+    def _bollinger_analysis(self, price: float, upper: float, middle: float, lower: float) -> Dict:
+        """Bollinger analysis"""
+        band_width = upper - lower
+        position = (price - lower) / band_width if band_width > 0 else 0.5
+        
+        if price <= lower:
+            signal = SignalStrength.STRONG_BUY
+            desc = "Цена у нижней границы"
+        elif price < middle - (band_width * 0.2):
+            signal = SignalStrength.BUY
+            desc = "Цена в нижней зоне"
+        elif price >= upper:
+            signal = SignalStrength.STRONG_SELL
+            desc = "Цена у верхней границы"
+        elif price > middle + (band_width * 0.2):
+            signal = SignalStrength.SELL
+            desc = "Цена в верхней зоне"
+        else:
+            signal = SignalStrength.NEUTRAL
+            desc = "Цена в середине канала"
         
         return {
-            "upper": upper,
-            "middle": middle,
-            "lower": lower,
-            "width": width
+            "position": position,
+            "signal": signal,
+            "description": desc
         }
     
-    def _calculate_atr(self, highs: List[float], lows: List[float], closes: List[float], period: int = 14) -> float:
-        """ATR (Average True Range)"""
-        if len(closes) < period + 1:
-            return 0.0
+    def _volume_analysis(self, volumes: np.ndarray, closes: np.ndarray) -> Dict:
+        """Volume analysis"""
+        if len(volumes) < 20:
+            return {"ratio": 1.0, "signal": SignalStrength.NEUTRAL, "description": "Недостаточно данных"}
         
-        true_ranges = []
+        avg_volume = np.mean(volumes[-20:])
+        current_volume = volumes[-1]
+        ratio = current_volume / avg_volume if avg_volume > 0 else 1.0
+        
+        price_change = closes[-1] - closes[-2] if len(closes) >= 2 else 0
+        
+        if ratio > 2.0 and price_change > 0:
+            signal = SignalStrength.STRONG_BUY
+            desc = f"Аномальный объём ({ratio:.1f}x) при росте"
+        elif ratio > 1.5 and price_change > 0:
+            signal = SignalStrength.BUY
+            desc = f"Повышенный объём ({ratio:.1f}x) при росте"
+        elif ratio > 2.0 and price_change < 0:
+            signal = SignalStrength.STRONG_SELL
+            desc = f"Аномальный объём ({ratio:.1f}x) при падении"
+        elif ratio > 1.5 and price_change < 0:
+            signal = SignalStrength.SELL
+            desc = f"Повышенный объём ({ratio:.1f}x) при падении"
+        else:
+            signal = SignalStrength.NEUTRAL
+            desc = f"Нормальный объём ({ratio:.1f}x)"
+        
+        return {
+            "ratio": float(ratio),
+            "signal": signal,
+            "description": desc
+        }
+    
+    def _calculate_atr(self, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray, period: int) -> float:
+        """Average True Range"""
+        if len(closes) < period + 1:
+            return float(highs[-1] - lows[-1]) if len(highs) > 0 else 0.0
+        
+        tr_list = []
         for i in range(1, len(closes)):
             tr = max(
                 highs[i] - lows[i],
                 abs(highs[i] - closes[i-1]),
                 abs(lows[i] - closes[i-1])
             )
-            true_ranges.append(tr)
+            tr_list.append(tr)
         
-        return sum(true_ranges[-period:]) / period
+        return float(np.mean(tr_list[-period:]))
     
-    def _find_support_resistance(self, highs: List[float], lows: List[float], closes: List[float]) -> Tuple[List[float], List[float]]:
-        """Найти уровни поддержки и сопротивления"""
+    def _calculate_stochastic(self, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray, k_period: int = 14, d_period: int = 3) -> Tuple[float, float]:
+        """Stochastic Oscillator"""
+        if len(closes) < k_period:
+            return 50.0, 50.0
+        
+        lowest_low = np.min(lows[-k_period:])
+        highest_high = np.max(highs[-k_period:])
+        
+        if highest_high == lowest_low:
+            k = 50.0
+        else:
+            k = ((closes[-1] - lowest_low) / (highest_high - lowest_low)) * 100
+        
+        # %D
+        k_values = []
+        for i in range(d_period):
+            idx = len(closes) - d_period + i
+            if idx >= k_period:
+                ll = np.min(lows[idx-k_period+1:idx+1])
+                hh = np.max(highs[idx-k_period+1:idx+1])
+                if hh != ll:
+                    k_values.append(((closes[idx] - ll) / (hh - ll)) * 100)
+        
+        d = np.mean(k_values) if k_values else k
+        
+        return float(k), float(d)
+    
+    def _stochastic_signal(self, k: float, d: float) -> SignalStrength:
+        """Stochastic signal"""
+        if k <= 20 and d <= 20:
+            return SignalStrength.STRONG_BUY if k > d else SignalStrength.BUY
+        elif k <= 30:
+            return SignalStrength.WEAK_BUY
+        elif k >= 80 and d >= 80:
+            return SignalStrength.STRONG_SELL if k < d else SignalStrength.SELL
+        elif k >= 70:
+            return SignalStrength.WEAK_SELL
+        else:
+            return SignalStrength.NEUTRAL
+    
+    def _stochastic_description(self, k: float, d: float) -> str:
+        """Stochastic description"""
+        zone = "перепродан" if k < 20 else "перекуплен" if k > 80 else "нейтральный"
+        return f"Stoch %K={k:.1f}, %D={d:.1f} ({zone})"
+    
+    def _calculate_adx(self, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray, period: int) -> float:
+        """Average Directional Index"""
+        if len(closes) < period * 2:
+            return 25.0
+        
+        tr_list = []
+        plus_dm_list = []
+        minus_dm_list = []
+        
+        for i in range(1, len(closes)):
+            tr = max(
+                highs[i] - lows[i],
+                abs(highs[i] - closes[i-1]),
+                abs(lows[i] - closes[i-1])
+            )
+            tr_list.append(tr)
+            
+            up_move = highs[i] - highs[i-1]
+            down_move = lows[i-1] - lows[i]
+            
+            plus_dm = up_move if up_move > down_move and up_move > 0 else 0
+            minus_dm = down_move if down_move > up_move and down_move > 0 else 0
+            
+            plus_dm_list.append(plus_dm)
+            minus_dm_list.append(minus_dm)
+        
+        atr = np.mean(tr_list[-period:])
+        plus_di = 100 * np.mean(plus_dm_list[-period:]) / atr if atr > 0 else 0
+        minus_di = 100 * np.mean(minus_dm_list[-period:]) / atr if atr > 0 else 0
+        
+        dx = 100 * abs(plus_di - minus_di) / (plus_di + minus_di) if (plus_di + minus_di) > 0 else 0
+        
+        return float(dx)
+    
+    def _calculate_mfi(self, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray, volumes: np.ndarray, period: int) -> float:
+        """Money Flow Index"""
+        if len(closes) < period + 1:
+            return 50.0
+        
+        typical_prices = (highs + lows + closes) / 3
+        raw_money_flow = typical_prices * volumes
+        
+        positive_flow = 0
+        negative_flow = 0
+        
+        for i in range(-period, 0):
+            if typical_prices[i] > typical_prices[i-1]:
+                positive_flow += raw_money_flow[i]
+            else:
+                negative_flow += raw_money_flow[i]
+        
+        if negative_flow == 0:
+            return 100.0
+        
+        money_ratio = positive_flow / negative_flow
+        mfi = 100 - (100 / (1 + money_ratio))
+        
+        return float(mfi)
+    
+    def _mfi_signal(self, mfi: float) -> SignalStrength:
+        """MFI signal"""
+        if mfi <= 20:
+            return SignalStrength.STRONG_BUY
+        elif mfi <= 30:
+            return SignalStrength.BUY
+        elif mfi >= 80:
+            return SignalStrength.STRONG_SELL
+        elif mfi >= 70:
+            return SignalStrength.SELL
+        return SignalStrength.NEUTRAL
+    
+    def _calculate_cci(self, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray, period: int) -> float:
+        """Commodity Channel Index"""
+        if len(closes) < period:
+            return 0.0
+        
+        typical_price = (highs[-period:] + lows[-period:] + closes[-period:]) / 3
+        sma_tp = np.mean(typical_price)
+        mean_deviation = np.mean(np.abs(typical_price - sma_tp))
+        
+        if mean_deviation == 0:
+            return 0.0
+        
+        cci = (typical_price[-1] - sma_tp) / (0.015 * mean_deviation)
+        
+        return float(cci)
+    
+    def _cci_signal(self, cci: float) -> SignalStrength:
+        """CCI signal"""
+        if cci <= -200:
+            return SignalStrength.STRONG_BUY
+        elif cci <= -100:
+            return SignalStrength.BUY
+        elif cci >= 200:
+            return SignalStrength.STRONG_SELL
+        elif cci >= 100:
+            return SignalStrength.SELL
+        return SignalStrength.NEUTRAL
+    
+    def _calculate_williams_r(self, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray, period: int) -> float:
+        """Williams %R"""
+        if len(closes) < period:
+            return -50.0
+        
+        highest_high = np.max(highs[-period:])
+        lowest_low = np.min(lows[-period:])
+        
+        if highest_high == lowest_low:
+            return -50.0
+        
+        wr = -100 * (highest_high - closes[-1]) / (highest_high - lowest_low)
+        
+        return float(wr)
+    
+    def _williams_signal(self, wr: float) -> SignalStrength:
+        """Williams %R signal"""
+        if wr >= -20:
+            return SignalStrength.STRONG_SELL
+        elif wr >= -30:
+            return SignalStrength.SELL
+        elif wr <= -80:
+            return SignalStrength.STRONG_BUY
+        elif wr <= -70:
+            return SignalStrength.BUY
+        return SignalStrength.NEUTRAL
+    
+    def _calculate_obv_trend(self, closes: np.ndarray, volumes: np.ndarray) -> Dict:
+        """On-Balance Volume trend"""
         if len(closes) < 20:
-            return [], []
+            return {"slope": 0, "signal": SignalStrength.NEUTRAL, "description": "Недостаточно данных"}
         
-        current_price = closes[-1]
+        obv = [0.0]
+        for i in range(1, len(closes)):
+            if closes[i] > closes[i-1]:
+                obv.append(obv[-1] + volumes[i])
+            elif closes[i] < closes[i-1]:
+                obv.append(obv[-1] - volumes[i])
+            else:
+                obv.append(obv[-1])
         
-        # Ищем локальные минимумы (поддержка)
-        supports = []
+        obv_recent = obv[-20:]
+        slope = (obv_recent[-1] - obv_recent[0]) / len(obv_recent)
+        
+        avg_volume = np.mean(volumes[-20:])
+        normalized_slope = slope / avg_volume if avg_volume > 0 else 0
+        
+        if normalized_slope > 0.5:
+            signal = SignalStrength.STRONG_BUY
+            desc = "OBV сильно растёт"
+        elif normalized_slope > 0.1:
+            signal = SignalStrength.BUY
+            desc = "OBV растёт"
+        elif normalized_slope < -0.5:
+            signal = SignalStrength.STRONG_SELL
+            desc = "OBV сильно падает"
+        elif normalized_slope < -0.1:
+            signal = SignalStrength.SELL
+            desc = "OBV падает"
+        else:
+            signal = SignalStrength.NEUTRAL
+            desc = "OBV стабилен"
+        
+        return {
+            "slope": float(normalized_slope),
+            "signal": signal,
+            "description": desc
+        }
+    
+    def _calculate_pivot_points(self, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray) -> Dict:
+        """Pivot Points"""
+        h = highs[-2] if len(highs) > 1 else highs[-1]
+        l = lows[-2] if len(lows) > 1 else lows[-1]
+        c = closes[-2] if len(closes) > 1 else closes[-1]
+        current = closes[-1]
+        
+        pivot = (h + l + c) / 3
+        r1 = 2 * pivot - l
+        r2 = pivot + (h - l)
+        s1 = 2 * pivot - h
+        s2 = pivot - (h - l)
+        
+        if current > r2:
+            position_score = 2
+            signal = SignalStrength.STRONG_BUY
+            desc = "Цена выше R2"
+        elif current > r1:
+            position_score = 1
+            signal = SignalStrength.BUY
+            desc = "Цена между R1 и R2"
+        elif current > pivot:
+            position_score = 0.5
+            signal = SignalStrength.WEAK_BUY
+            desc = "Цена выше Pivot"
+        elif current > s1:
+            position_score = -0.5
+            signal = SignalStrength.WEAK_SELL
+            desc = "Цена ниже Pivot"
+        elif current > s2:
+            position_score = -1
+            signal = SignalStrength.SELL
+            desc = "Цена между S1 и S2"
+        else:
+            position_score = -2
+            signal = SignalStrength.STRONG_SELL
+            desc = "Цена ниже S2"
+        
+        return {
+            "pivot": float(pivot),
+            "r1": float(r1),
+            "r2": float(r2),
+            "s1": float(s1),
+            "s2": float(s2),
+            "position_score": position_score,
+            "signal": signal,
+            "description": desc
+        }
+    
+    def _calculate_vwap(self, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray, volumes: np.ndarray) -> float:
+        """
+        Volume Weighted Average Price
+        VWAP = Σ(Typical Price × Volume) / Σ(Volume)
+        """
+        if len(closes) < 10 or np.sum(volumes) == 0:
+            return float(closes[-1]) if len(closes) > 0 else 0.0
+        
+        typical_price = (highs + lows + closes) / 3
+        vwap = np.sum(typical_price * volumes) / np.sum(volumes)
+        
+        return float(vwap)
+    
+    # ==================== УРОВНИ И ПАТТЕРНЫ ====================
+    
+    def _find_support_levels(self, lows: np.ndarray, closes: np.ndarray, current_price: float, num_levels: int = 3) -> List[float]:
+        """Find support levels"""
+        levels = []
+        
         for i in range(2, len(lows) - 2):
-            if lows[i] < lows[i-1] and lows[i] < lows[i-2] and lows[i] < lows[i+1] and lows[i] < lows[i+2]:
-                if lows[i] < current_price:  # Только ниже текущей цены
-                    supports.append(lows[i])
+            if lows[i] < lows[i-1] and lows[i] < lows[i-2] and \
+               lows[i] < lows[i+1] and lows[i] < lows[i+2]:
+                if lows[i] < current_price:
+                    levels.append(float(lows[i]))
         
-        # Ищем локальные максимумы (сопротивление)
-        resistances = []
+        levels = sorted(set(levels), reverse=True)[:num_levels]
+        return levels
+    
+    def _find_resistance_levels(self, highs: np.ndarray, closes: np.ndarray, current_price: float, num_levels: int = 3) -> List[float]:
+        """Find resistance levels"""
+        levels = []
+        
         for i in range(2, len(highs) - 2):
-            if highs[i] > highs[i-1] and highs[i] > highs[i-2] and highs[i] > highs[i+1] and highs[i] > highs[i+2]:
-                if highs[i] > current_price:  # Только выше текущей цены
-                    resistances.append(highs[i])
+            if highs[i] > highs[i-1] and highs[i] > highs[i-2] and \
+               highs[i] > highs[i+1] and highs[i] > highs[i+2]:
+                if highs[i] > current_price:
+                    levels.append(float(highs[i]))
         
-        # Сортируем: поддержка - от ближайшей, сопротивление - от ближайшего
-        supports = sorted(set(supports), reverse=True)[:3]
-        resistances = sorted(set(resistances))[:3]
-        
-        return supports, resistances
+        levels = sorted(set(levels))[:num_levels]
+        return levels
     
-    def _detect_rsi_divergence(self, closes: List[float], current_rsi: float) -> str:
-        """Обнаружение дивергенции RSI"""
-        if len(closes) < 50:
-            return "none"
+    def _find_candlestick_patterns(self, opens: np.ndarray, highs: np.ndarray, lows: np.ndarray, closes: np.ndarray) -> List[str]:
+        """Find candlestick patterns"""
+        patterns = []
         
-        # Сравниваем последние 20 свечей с предыдущими 20
-        recent_closes = closes[-20:]
-        prev_closes = closes[-40:-20]
+        if len(closes) < 3:
+            return patterns
         
-        recent_high = max(recent_closes)
-        prev_high = max(prev_closes)
-        recent_low = min(recent_closes)
-        prev_low = min(prev_closes)
+        o, h, l, c = opens[-1], highs[-1], lows[-1], closes[-1]
+        o1, h1, l1, c1 = opens[-2], highs[-2], lows[-2], closes[-2]
+        o2, h2, l2, c2 = opens[-3], highs[-3], lows[-3], closes[-3]
         
-        # Рассчитываем RSI для предыдущего периода
-        prev_rsi = self._calculate_rsi(closes[:-20], 14)
-        
-        # Бычья дивергенция: цена делает новый минимум, RSI - нет
-        if recent_low < prev_low and current_rsi > prev_rsi:
-            return "bullish"
-        
-        # Медвежья дивергенция: цена делает новый максимум, RSI - нет
-        if recent_high > prev_high and current_rsi < prev_rsi:
-            return "bearish"
-        
-        return "none"
-    
-    def _detect_candlestick_patterns(self, klines: List[Dict]) -> Dict[str, str]:
-        """Обнаружение свечных паттернов"""
-        if len(klines) < 3:
-            return {"name": "none", "type": "none"}
-        
-        last = klines[-1]
-        prev = klines[-2]
-        
-        o, h, l, c = last["open"], last["high"], last["low"], last["close"]
         body = abs(c - o)
-        upper_wick = h - max(o, c)
-        lower_wick = min(o, c) - l
+        upper_shadow = h - max(o, c)
+        lower_shadow = min(o, c) - l
         
         # Doji
         if body < (h - l) * 0.1:
-            return {"name": "Doji", "type": "neutral"}
+            patterns.append("Doji (неопределённость)")
         
-        # Hammer (бычий)
-        if lower_wick > body * 2 and upper_wick < body * 0.5 and c > o:
-            return {"name": "Hammer", "type": "bullish"}
+        # Hammer
+        if lower_shadow > body * 2 and upper_shadow < body * 0.5 and c > o:
+            patterns.append("Hammer 🟢")
         
-        # Shooting Star (медвежий)
-        if upper_wick > body * 2 and lower_wick < body * 0.5 and c < o:
-            return {"name": "Shooting Star", "type": "bearish"}
+        # Shooting Star
+        if upper_shadow > body * 2 and lower_shadow < body * 0.5 and c < o:
+            patterns.append("Shooting Star 🔴")
         
-        # Engulfing
-        prev_body = abs(prev["close"] - prev["open"])
-        if body > prev_body * 1.5:
-            if c > o and prev["close"] < prev["open"]:
-                return {"name": "Bullish Engulfing", "type": "bullish"}
-            elif c < o and prev["close"] > prev["open"]:
-                return {"name": "Bearish Engulfing", "type": "bearish"}
+        # Bullish Engulfing
+        if c1 < o1 and c > o and c > o1 and o < c1:
+            patterns.append("Bullish Engulfing 🟢")
         
-        return {"name": "none", "type": "none"}
+        # Bearish Engulfing
+        if c1 > o1 and c < o and c < o1 and o > c1:
+            patterns.append("Bearish Engulfing 🔴")
+        
+        return patterns
     
-    # ==================== АНАЛИЗ ИНДИКАТОРОВ ====================
+    # ==================== АГРЕГАЦИЯ ====================
     
-    def _analyze_rsi(self, ind: TechnicalIndicators) -> Tuple[float, str]:
-        """Анализ RSI"""
-        rsi = ind.rsi_14
+    def _determine_trend(self, indicators: List[IndicatorResult], adx: float) -> Tuple[str, float]:
+        """Determine trend and strength"""
+        buy_score = 0.0
+        sell_score = 0.0
+        total_weight = 0.0
         
-        if rsi < 20:
-            return 1.5, f"RSI={rsi:.0f} 🟢 Сильная перепроданность"
-        elif rsi < 30:
-            return 1.0, f"RSI={rsi:.0f} 🟢 Перепроданность"
-        elif rsi < 45:
-            return 0.3, f"RSI={rsi:.0f} Ниже среднего"
-        elif rsi > 80:
-            return -1.5, f"RSI={rsi:.0f} 🔴 Сильная перекупленность"
-        elif rsi > 70:
-            return -1.0, f"RSI={rsi:.0f} 🔴 Перекупленность"
-        elif rsi > 55:
-            return -0.3, f"RSI={rsi:.0f} Выше среднего"
+        for ind in indicators:
+            weight = ind.weight
+            total_weight += weight
+            
+            if ind.signal in [SignalStrength.STRONG_BUY, SignalStrength.BUY, SignalStrength.WEAK_BUY]:
+                multiplier = 1.5 if ind.signal == SignalStrength.STRONG_BUY else (1.0 if ind.signal == SignalStrength.BUY else 0.5)
+                buy_score += weight * multiplier
+            elif ind.signal in [SignalStrength.STRONG_SELL, SignalStrength.SELL, SignalStrength.WEAK_SELL]:
+                multiplier = 1.5 if ind.signal == SignalStrength.STRONG_SELL else (1.0 if ind.signal == SignalStrength.SELL else 0.5)
+                sell_score += weight * multiplier
+        
+        if total_weight == 0:
+            return "neutral", 50.0
+        
+        buy_percent = (buy_score / total_weight) * 100
+        sell_percent = (sell_score / total_weight) * 100
+        
+        trend_multiplier = min(adx / 25, 1.5)
+        
+        if buy_percent > sell_percent:
+            trend = "bullish"
+            strength = min(buy_percent * trend_multiplier, 100)
+        elif sell_percent > buy_percent:
+            trend = "bearish"
+            strength = min(sell_percent * trend_multiplier, 100)
         else:
-            return 0, f"RSI={rsi:.0f} Нейтрально"
-    
-    def _analyze_macd(self, ind: TechnicalIndicators) -> Tuple[float, str]:
-        """Анализ MACD"""
-        if ind.macd_crossover == "bullish":
-            return 1.2, "MACD 🟢 Бычье пересечение"
-        elif ind.macd_crossover == "bearish":
-            return -1.2, "MACD 🔴 Медвежье пересечение"
-        elif ind.macd_histogram > 0:
-            strength = min(ind.macd_histogram / ind.current_price * 10000, 1)
-            return 0.5 * strength, "MACD выше сигнальной"
-        elif ind.macd_histogram < 0:
-            strength = min(abs(ind.macd_histogram) / ind.current_price * 10000, 1)
-            return -0.5 * strength, "MACD ниже сигнальной"
-        return 0, "MACD нейтрально"
-    
-    def _analyze_moving_averages(self, ind: TechnicalIndicators) -> Tuple[float, str]:
-        """Анализ скользящих средних"""
-        signals = []
-        reasons = []
+            trend = "neutral"
+            strength = 50.0
         
-        price = ind.current_price
+        return trend, strength
+    
+    def _aggregate_timeframes(self, analyses: List[TimeframeAnalysis], trading_mode: str) -> Dict:
+        """Aggregate all timeframes"""
+        weights = self.TIMEFRAME_WEIGHTS.get(trading_mode, self.TIMEFRAME_WEIGHTS["SWING"])
         
-        # Цена vs MA200
-        if ind.ma_200 > 0:
-            if price > ind.ma_200 * 1.1:
-                signals.append(1)
-                reasons.append("Цена >10% выше MA200")
-            elif price > ind.ma_200:
-                signals.append(0.5)
-                reasons.append("Цена выше MA200")
-            elif price < ind.ma_200 * 0.9:
-                signals.append(-1)
-                reasons.append("Цена >10% ниже MA200")
+        total_score = 0.0
+        total_weight = 0.0
+        
+        bullish_count = 0
+        bearish_count = 0
+        
+        all_indicators = []
+        all_support = []
+        all_resistance = []
+        all_patterns = []
+        
+        timeframe_results = {}
+        
+        for analysis in analyses:
+            tf_weight = weights.get(analysis.timeframe, 0.1)
+            total_weight += tf_weight
+            
+            if analysis.trend == "bullish":
+                tf_score = analysis.strength
+                bullish_count += 1
+            elif analysis.trend == "bearish":
+                tf_score = -analysis.strength
+                bearish_count += 1
             else:
-                signals.append(-0.5)
-                reasons.append("Цена ниже MA200")
+                tf_score = 0
+            
+            total_score += tf_score * tf_weight
+            
+            all_indicators.extend(analysis.indicators)
+            all_support.extend(analysis.support_levels)
+            all_resistance.extend(analysis.resistance_levels)
+            all_patterns.extend(analysis.patterns)
+            
+            timeframe_results[analysis.timeframe.value] = {
+                "trend": analysis.trend,
+                "strength": analysis.strength,
+                "indicators_count": len(analysis.indicators)
+            }
         
-        # Golden Cross / Death Cross
-        if ind.ma_50 > 0 and ind.ma_200 > 0:
-            if ind.ma_50 > ind.ma_200:
-                signals.append(0.8)
-                reasons.append("Golden Cross")
-            else:
-                signals.append(-0.8)
-                reasons.append("Death Cross")
+        if total_weight > 0:
+            final_score = total_score / total_weight
+        else:
+            final_score = 0
         
-        avg = sum(signals) / len(signals) if signals else 0
-        return avg, " | ".join(reasons) if reasons else "MA нейтрально"
+        final_score = max(-100, min(100, final_score))
+        
+        # Собираем extended_data из всех таймфреймов
+        # Приоритет: H1 > H4 > M15 > D1 для большинства данных
+        primary_data = {}
+        
+        # Порядок приоритета таймфреймов
+        tf_priority = ["60", "240", "15", "D", "5", "1"]
+        
+        for tf_value in tf_priority:
+            for analysis in analyses:
+                if analysis.timeframe.value == tf_value:
+                    ext_data = getattr(analysis, 'extended_data', {})
+                    if ext_data and not primary_data:
+                        primary_data = ext_data.copy()
+                    elif ext_data:
+                        # Дополняем недостающие поля
+                        for key, value in ext_data.items():
+                            if key not in primary_data or primary_data[key] is None:
+                                primary_data[key] = value
+                    break
+        
+        # Определяем общий тренд
+        if bullish_count > bearish_count:
+            overall_trend = "bullish"
+        elif bearish_count > bullish_count:
+            overall_trend = "bearish"
+        else:
+            overall_trend = "neutral"
+        
+        # Signal type
+        if final_score >= 60:
+            signal_type = "bullish"
+            recommendation = "STRONG BUY"
+        elif final_score >= 30:
+            signal_type = "bullish"
+            recommendation = "BUY"
+        elif final_score >= 10:
+            signal_type = "bullish"
+            recommendation = "WEAK BUY"
+        elif final_score <= -60:
+            signal_type = "bearish"
+            recommendation = "STRONG SELL"
+        elif final_score <= -30:
+            signal_type = "bearish"
+            recommendation = "SELL"
+        elif final_score <= -10:
+            signal_type = "bearish"
+            recommendation = "WEAK SELL"
+        else:
+            signal_type = "neutral"
+            recommendation = "HOLD"
+        
+        # Confidence
+        if bullish_count > 0 and bearish_count > 0:
+            agreement = abs(bullish_count - bearish_count) / (bullish_count + bearish_count)
+        else:
+            agreement = 1.0
+        
+        confidence = 0.5 + (agreement * 0.3) + (min(abs(final_score), 50) / 100 * 0.2)
+        
+        return {
+            "signal_type": signal_type,
+            "score": final_score,
+            "confidence": confidence,
+            "recommendation": recommendation,
+            "reason": f"{recommendation}: {bullish_count} бычьих, {bearish_count} медвежьих TF",
+            "data": {
+                # Базовые данные
+                "timeframes": timeframe_results,
+                "bullish_tf": bullish_count,
+                "bearish_tf": bearish_count,
+                "support_levels": sorted(set(all_support), reverse=True)[:3],
+                "resistance_levels": sorted(set(all_resistance))[:3],
+                "patterns": list(set(all_patterns))[:5],
+                "indicators_analyzed": len(all_indicators),
+                "top_indicators": self._get_top_indicators(all_indicators),
+                
+                # ============ НОВЫЕ ДАННЫЕ ДЛЯ СТРАТЕГИЙ ============
+                
+                # Тренд
+                "trend": overall_trend,
+                "trend_15m": self._get_trend_for_tf(analyses, "15"),
+                "trend_1h": self._get_trend_for_tf(analyses, "60"),
+                "trend_4h": self._get_trend_for_tf(analyses, "240"),
+                "trend_daily": self._get_trend_for_tf(analyses, "D"),
+                
+                # Цена
+                "current_price": primary_data.get("current_price", 0),
+                "price_trend_short": primary_data.get("price_trend_short", "neutral"),
+                "swing_high": primary_data.get("swing_high", 0),
+                "swing_low": primary_data.get("swing_low", 0),
+                
+                # VWAP
+                "vwap": primary_data.get("vwap", 0),
+                "vwap_distance_percent": primary_data.get("vwap_distance_percent", 0),
+                
+                # RSI (с предыдущими значениями)
+                "rsi": primary_data.get("rsi_14", 50),
+                "rsi_14": primary_data.get("rsi_14", 50),
+                "rsi_14_prev": primary_data.get("rsi_14_prev", 50),
+                "rsi_7": primary_data.get("rsi_7", 50),
+                "rsi_7_prev": primary_data.get("rsi_7_prev", 50),
+                
+                # MACD (с предыдущими значениями)
+                "macd_line": primary_data.get("macd_line", 0),
+                "macd_signal": primary_data.get("macd_signal", 0),
+                "macd_histogram": primary_data.get("macd_histogram", 0),
+                "macd_histogram_prev": primary_data.get("macd_histogram_prev", 0),
+                
+                # EMA (все отдельно для стратегий)
+                "ema_9": primary_data.get("ema_9", 0),
+                "ema_21": primary_data.get("ema_21", 0),
+                "ema_50": primary_data.get("ema_50", 0),
+                "ema_100": primary_data.get("ema_100", 0),
+                "ema_200": primary_data.get("ema_200", 0),
+                "ema_short": primary_data.get("ema_21", 0),  # Alias
+                "ema_medium": primary_data.get("ema_50", 0),  # Alias
+                "ema_long": primary_data.get("ema_200", 0),  # Alias
+                
+                # Bollinger
+                "bb_upper": primary_data.get("bb_upper", 0),
+                "bb_middle": primary_data.get("bb_middle", 0),
+                "bb_lower": primary_data.get("bb_lower", 0),
+                
+                # Volume
+                "volume_ratio": primary_data.get("volume_ratio", 1),
+                "volume_signal": primary_data.get("volume_signal", "neutral"),
+                
+                # ATR
+                "atr": primary_data.get("atr", 0),
+                "atr_percent": primary_data.get("atr_percent", 0),
+                
+                # Stochastic
+                "stoch_k": primary_data.get("stoch_k", 50),
+                "stoch_d": primary_data.get("stoch_d", 50),
+                
+                # ADX
+                "adx": primary_data.get("adx", 25),
+                
+                # MFI
+                "mfi": primary_data.get("mfi", 50),
+                
+                # OBV
+                "obv_trend": primary_data.get("obv_trend", "neutral"),  # STRING!
+                "obv_slope": primary_data.get("obv_slope", 0),
+                
+                # Pivot Points
+                "pivot": primary_data.get("pivot", 0),
+                "pivot_r1": primary_data.get("pivot_r1", 0),
+                "pivot_r2": primary_data.get("pivot_r2", 0),
+                "pivot_s1": primary_data.get("pivot_s1", 0),
+                "pivot_s2": primary_data.get("pivot_s2", 0),
+            }
+        }
     
-    def _analyze_bollinger(self, ind: TechnicalIndicators) -> Tuple[float, str]:
-        """Анализ Bollinger Bands"""
-        pos = ind.bb_position
-        
-        if pos == "outside_lower":
-            return 1.2, "BB 🟢 Цена ниже нижней полосы (перепроданность)"
-        elif pos == "lower":
-            return 0.6, "BB Цена у нижней полосы"
-        elif pos == "outside_upper":
-            return -1.2, "BB 🔴 Цена выше верхней полосы (перекупленность)"
-        elif pos == "upper":
-            return -0.6, "BB Цена у верхней полосы"
-        else:
-            return 0, "BB Цена в середине канала"
+    def _get_trend_for_tf(self, analyses: List[TimeframeAnalysis], tf_value: str) -> str:
+        """Получить тренд для конкретного таймфрейма"""
+        for analysis in analyses:
+            if analysis.timeframe.value == tf_value:
+                return analysis.trend
+        return "neutral"
     
-    def _analyze_volume_signal(self, ind: TechnicalIndicators) -> Tuple[float, str]:
-        """Анализ объёма"""
-        ratio = ind.volume_ratio
+    def _get_top_indicators(self, indicators: List[IndicatorResult], top_n: int = 10) -> List[Dict]:
+        """Get top indicators"""
+        sorted_inds = sorted(
+            indicators,
+            key=lambda x: x.weight * (1.5 if x.signal in [SignalStrength.STRONG_BUY, SignalStrength.STRONG_SELL] else 1.0),
+            reverse=True
+        )
         
-        if ratio > 2.5:
-            return 0.8, f"📊 Объём x{ratio:.1f} (аномальный)"
-        elif ratio > 1.5:
-            return 0.4, f"📊 Объём x{ratio:.1f} (повышенный)"
-        elif ratio < 0.5:
-            return -0.3, f"📊 Объём x{ratio:.1f} (низкий)"
-        else:
-            return 0, f"📊 Объём x{ratio:.1f} (норма)"
+        return [
+            {
+                "name": ind.name,
+                "value": float(ind.value) if isinstance(ind.value, (int, float, np.number)) else 0,
+                "signal": ind.signal.value,
+                "description": ind.description
+            }
+            for ind in sorted_inds[:top_n]
+        ]
     
-    def _analyze_ma_trend(self, price: float, ma20: float, ma50: float, ma200: float) -> str:
-        """Определить тренд по MA"""
-        if ma200 == 0:
-            return "neutral"
-        
-        if price > ma20 > ma50 > ma200:
-            return "strong_bullish"
-        elif price > ma50 > ma200:
-            return "bullish"
-        elif price < ma20 < ma50 < ma200:
-            return "strong_bearish"
-        elif price < ma50 < ma200:
-            return "bearish"
-        else:
-            return "neutral"
-    
-    def _get_bb_position(self, price: float, bb: Dict) -> str:
-        """Определить позицию цены в Bollinger Bands"""
-        if bb["upper"] == 0:
-            return "middle"
-        
-        if price > bb["upper"]:
-            return "outside_upper"
-        elif price > bb["middle"] + (bb["upper"] - bb["middle"]) * 0.8:
-            return "upper"
-        elif price < bb["lower"]:
-            return "outside_lower"
-        elif price < bb["middle"] - (bb["middle"] - bb["lower"]) * 0.8:
-            return "lower"
-        else:
-            return "middle"
-    
-    def _analyze_volume(self, ratio: float) -> str:
-        """Классификация объёма"""
-        if ratio > 2:
-            return "very_high"
-        elif ratio > 1.5:
-            return "high"
-        elif ratio < 0.5:
-            return "low"
-        else:
-            return "normal"
-    
-    def _analyze_volatility(self, atr_percent: float) -> str:
-        """Классификация волатильности"""
-        if atr_percent > 5:
-            return "very_high"
-        elif atr_percent > 3:
-            return "high"
-        elif atr_percent < 1:
-            return "low"
-        else:
-            return "normal"
-    
-    def _determine_overall_trend(self, ind: TechnicalIndicators) -> str:
-        """Определить общий тренд"""
-        score = 0
-        
-        # RSI
-        if ind.rsi_14 < 30:
-            score += 2
-        elif ind.rsi_14 > 70:
-            score -= 2
-        
-        # MACD
-        if ind.macd_histogram > 0:
-            score += 1
-        else:
-            score -= 1
-        
-        # MA Trend
-        if ind.ma_trend == "strong_bullish":
-            score += 2
-        elif ind.ma_trend == "bullish":
-            score += 1
-        elif ind.ma_trend == "bearish":
-            score -= 1
-        elif ind.ma_trend == "strong_bearish":
-            score -= 2
-        
-        # Bollinger
-        if ind.bb_position in ["lower", "outside_lower"]:
-            score += 1
-        elif ind.bb_position in ["upper", "outside_upper"]:
-            score -= 1
-        
-        if score >= 4:
-            return "strong_bullish"
-        elif score >= 2:
-            return "bullish"
-        elif score <= -4:
-            return "strong_bearish"
-        elif score <= -2:
-            return "bearish"
-        else:
-            return "neutral"
+    def _empty_result(self) -> Dict:
+        """Empty result on error"""
+        return {
+            "signal_type": "neutral",
+            "score": 0,
+            "confidence": 0.5,
+            "recommendation": "HOLD",
+            "reason": "Анализ недоступен",
+            "data": {
+                "error": "Analysis failed",
+                "timeframes": {},
+                "support_levels": [],
+                "resistance_levels": [],
+                "patterns": [],
+                "indicators_analyzed": 0,
+                "top_indicators": []
+            }
+        }

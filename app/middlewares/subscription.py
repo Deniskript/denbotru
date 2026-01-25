@@ -1,4 +1,7 @@
-"""Subscription checking middleware."""
+"""Subscription checking middleware.
+
+DEV MODE: Все пользователи имеют Premium статус на время разработки.
+"""
 
 from typing import Callable, Dict, Any, Awaitable
 from aiogram import BaseMiddleware
@@ -9,6 +12,9 @@ import logging
 from app.core.database import db
 
 logger = logging.getLogger(__name__)
+
+# DEV MODE: Все пользователи Premium
+DEV_MODE_ALL_PREMIUM = True
 
 
 class SubscriptionMiddleware(BaseMiddleware):
@@ -33,6 +39,11 @@ class SubscriptionMiddleware(BaseMiddleware):
         user = event.from_user
         
         if not user:
+            return await handler(event, data)
+        
+        # DEV MODE: Все пользователи Premium
+        if DEV_MODE_ALL_PREMIUM:
+            data['is_premium'] = True
             return await handler(event, data)
         
         try:

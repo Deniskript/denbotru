@@ -64,13 +64,18 @@ class PositionManager:
             take_profit=round(take_profit, 2),
             size_usd=size,
             status=PositionStatus.OPEN,
-            entry_reason=signal.ai_reasoning,
+            entry_reason=getattr(signal, 'ai_reasoning', getattr(signal, 'reasoning', '')),
             entry_modules_snapshot=signal.modules_data,
             trading_mode=signal.trading_mode
         )
         
         # Сохраняем в БД
         try:
+            # signal.id может быть строкой (BTC_123456) или int
+            signal_id = signal.id
+            if isinstance(signal_id, str):
+                signal_id = None  # Не сохраняем строковый ID
+            
             position_id = await db.fetchval("""
                 INSERT INTO positions (
                     user_id, signal_id, symbol, direction,
@@ -81,23 +86,24 @@ class PositionManager:
                 RETURNING id
             """,
                 self.user_id, 
-                signal.id, 
+                signal_id, 
                 signal.symbol, 
-                signal.direction.value,
+                signal.direction.value if hasattr(signal.direction, 'value') else str(signal.direction),
                 entry_price, 
                 entry_price, 
                 position.stop_loss, 
                 position.take_profit,
                 size, 
                 PositionStatus.OPEN.value, 
-                signal.ai_reasoning,
+                getattr(signal, 'ai_reasoning', getattr(signal, 'reasoning', '')),
                 json.dumps(signal.modules_data) if signal.modules_data else '{}',
-                signal.trading_mode.value, 
+                signal.trading_mode.value if hasattr(signal.trading_mode, 'value') else str(signal.trading_mode), 
                 datetime.utcnow()
             )
             
             position.id = position_id
-            logger.info(f"✅ Position opened: {signal.symbol} {signal.direction.value} @ {entry_price}")
+            direction_str = signal.direction.value if hasattr(signal.direction, 'value') else str(signal.direction)
+            logger.info(f"✅ Position opened: {signal.symbol} {direction_str} @ {entry_price}")
             
             return position
             

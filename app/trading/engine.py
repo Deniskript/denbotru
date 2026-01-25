@@ -9,11 +9,13 @@ from datetime import datetime
 from app.core.config import settings
 from app.core.database import db
 from app.services.data_providers.bybit import BybitProvider
+from app.services.activity_logger import activity_logger, ActivityType
 from .models import TradingMode, TradeSignal, TriggerType
 from .event_watchers import EventWatcherManager, TriggerEvent
 from .signal_generator import SignalGenerator
 from .position_manager import PositionManager
 from .statistics import StatisticsTracker
+from .notifier import get_notifier
 
 logger = logging.getLogger(__name__)
 
@@ -99,6 +101,7 @@ class TradingEngine:
         
         self.is_running = True
         logger.info("🚀 Trading Engine started")
+        activity_logger.success(f"Trading Engine запущен (режим: {self.trading_mode.value})")
         
         # Запускаем параллельные задачи
         await asyncio.gather(
@@ -114,35 +117,62 @@ class TradingEngine:
         await self.event_manager.stop()
         await self.bybit.close()
         logger.info("🛑 Trading Engine stopped")
+        activity_logger.info("Trading Engine остановлен")
     
     async def _run_event_watchers(self):
         """Запустить мониторинг событий"""
         await self.event_manager.start()
     
     async def _run_scheduled_analysis(self):
-        """Запустить плановый анализ"""
+        """Запустить плановый анализ через Decision Brain"""
         interval = self.ANALYSIS_INTERVALS[self.trading_mode]
+        
+        # Увеличиваем интервал для Brain анализа (минимум 60 секунд)
+        brain_interval = max(interval, 60)
         
         while self.is_running:
             try:
-                logger.info(f"Running scheduled analysis for {len(self.symbols)} symbols...")
+                logger.info(f"🧠 Running Brain analysis for {len(self.symbols)} symbols...")
+                activity_logger.start_cycle(len(self.symbols))
+                
+                signals_generated = 0
                 
                 for symbol in self.symbols:
-                    signal = await self.signal_generator.generate_signal(
-                        symbol,
-                        self.trading_mode
-                    )
-                    
-                    if signal:
-                        await self._process_signal(signal)
-                    
-                    # Небольшая пауза между монетами
-                    await asyncio.sleep(2)
+                    try:
+                        # Используем Brain для генерации сигнала
+                        signal = await self.signal_generator.generate_signal_via_brain(
+                            symbol,
+                            self.trading_mode
+                        )
+                        
+                        if signal:
+                            # direction уже строка в BrainTradeSignal
+                            direction = signal.direction if isinstance(signal.direction, str) else signal.direction.value
+                            activity_logger.signal(symbol, direction, signal.score)
+                            await self._process_signal(signal)
+                            signals_generated += 1
+                            
+                            # Ограничиваем количество сигналов за цикл
+                            if signals_generated >= 2:
+                                logger.info("Max signals per cycle reached (2)")
+                                break
+                        
+                        # Пауза между монетами (3 сек для Brain)
+                        await asyncio.sleep(3)
+                        
+                    except Exception as e:
+                        activity_logger.error(f"Ошибка Brain анализа {symbol}: {str(e)}")
+                        logger.error(f"Brain analysis error for {symbol}: {e}")
+                
+                # Конец цикла
+                activity_logger.end_cycle(brain_interval // 60)
+                logger.info(f"🧠 Cycle complete: {signals_generated} signals generated")
                 
             except Exception as e:
-                logger.error(f"Scheduled analysis error: {e}")
+                logger.error(f"Scheduled Brain analysis error: {e}")
+                activity_logger.error(f"Ошибка цикла Brain анализа: {str(e)}")
             
-            await asyncio.sleep(interval)
+            await asyncio.sleep(brain_interval)
     
     async def _run_position_monitor(self):
         """Мониторинг открытых позиций (SL/TP)"""
@@ -152,6 +182,15 @@ class TradingEngine:
                 
                 for event in events:
                     logger.info(f"Position event: {event['type']} - {event['message']}")
+                    
+                    # Логируем закрытие позиции
+                    if event.get("trade"):
+                        trade = event["trade"]
+                        activity_logger.position_closed(
+                            trade.symbol,
+                            trade.pnl,
+                            event.get("type", "closed")
+                        )
                     
                     # Вызываем callback
                     if self.on_position_closed and event.get("trade"):
@@ -188,7 +227,8 @@ class TradingEngine:
     
     async def _process_signal(self, signal: TradeSignal):
         """Обработать сигнал"""
-        logger.info(f"📊 Signal: {signal.symbol} {signal.direction.value} (Score: {signal.score:+.0f})")
+        direction_str = signal.direction if isinstance(signal.direction, str) else signal.direction.value
+        logger.info(f"📊 Signal: {signal.symbol} {direction_str} (Score: {signal.score:+.0f})")
         
         # Добавляем в очередь
         self.signal_queue.append(signal)
@@ -201,11 +241,28 @@ class TradingEngine:
         if self.on_signal:
             await self.on_signal(signal)
         
+        # ОТПРАВЛЯЕМ СИГНАЛ В TELEGRAM ВСЕМ ПОДПИСЧИКАМ
+        try:
+            notifier = get_notifier()
+            if notifier:
+                await notifier.broadcast_signal(signal)
+                logger.info(f"📤 Signal broadcasted to Telegram: {signal.symbol}")
+        except Exception as e:
+            logger.error(f"Failed to broadcast signal: {e}")
+        
         # Пробуем открыть позицию
         position = await self.position_manager.open_position(signal)
         
         if position:
-            logger.info(f"✅ Position opened: {position.symbol} {position.direction.value}")
+            pos_direction = position.direction if isinstance(position.direction, str) else position.direction.value
+            logger.info(f"✅ Position opened: {position.symbol} {pos_direction}")
+            
+            # Логируем открытие
+            activity_logger.position_opened(
+                position.symbol,
+                pos_direction,
+                position.entry_price
+            )
             
             if self.on_position_opened:
                 await self.on_position_opened(position, signal)

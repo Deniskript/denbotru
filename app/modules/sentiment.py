@@ -180,74 +180,81 @@ class SentimentModule(BaseModule):
         - Extreme Fear (0-20) = Исторически лучшее время для покупки
         - Extreme Greed (80-100) = Исторически худшее время для покупки
         """
-        data = await self.get_data(symbol)
-        metrics: SentimentMetrics = data.get("metrics", SentimentMetrics())
-        
-        fg_value = metrics.fear_greed_value
-        
-        signals = []
-        reasons = []
-        
-        # --- Основной сигнал (КОНТР-ИНДИКАТОР) ---
-        main_signal, main_reason = self._analyze_fear_greed(metrics)
-        signals.append(main_signal)
-        reasons.append(main_reason)
-        
-        # --- Тренд настроения ---
-        trend_signal, trend_reason = self._analyze_trend(metrics)
-        signals.append(trend_signal)
-        if trend_reason:
-            reasons.append(trend_reason)
-        
-        # --- Экстремум и его длительность ---
-        if metrics.is_extreme:
-            extreme_signal, extreme_reason = self._analyze_extreme(metrics)
-            signals.append(extreme_signal)
-            reasons.append(extreme_reason)
-        
-        # --- Сравнение со средним ---
-        avg_signal, avg_reason = self._compare_with_average(metrics)
-        signals.append(avg_signal)
-        if avg_reason:
-            reasons.append(avg_reason)
-        
-        # Итоговый сигнал
-        avg_signal_value = sum(signals) / len(signals) if signals else 0
-        
-        if avg_signal_value > 0.5:
-            signal_type = SignalType.BULLISH
-        elif avg_signal_value < -0.5:
-            signal_type = SignalType.BEARISH
-        else:
-            signal_type = SignalType.NEUTRAL
-        
-        # Уверенность выше при экстремумах
-        confidence = 0.4
-        if metrics.is_extreme:
-            confidence = 0.75
-        elif fg_value < 30 or fg_value > 70:
-            confidence = 0.6
-        
-        output_data = {
-            "fear_greed": metrics.fear_greed_value,
-            "classification": metrics.fear_greed_classification,
-            "change_24h": metrics.sentiment_change_24h,
-            "change_7d": metrics.sentiment_change_7d,
-            "trend": metrics.sentiment_trend,
-            "is_extreme": metrics.is_extreme,
-            "extreme_type": metrics.extreme_type,
-            "days_in_extreme": metrics.days_in_extreme,
-            "avg_30d": round(metrics.avg_30d, 1)
-        }
-        
-        return Signal(
-            source=self.name,
-            symbol=symbol,
-            signal_type=signal_type,
-            confidence=confidence,
-            reason=" | ".join([r for r in reasons if r]),
-            data=output_data
-        )
+        try:
+            data = await self.get_data(symbol)
+            metrics: SentimentMetrics = data.get("metrics", SentimentMetrics())
+            
+            fg_value = metrics.fear_greed_value
+            
+            signals = []
+            reasons = []
+            
+            # --- Основной сигнал (КОНТР-ИНДИКАТОР) ---
+            main_signal, main_reason = self._analyze_fear_greed(metrics)
+            signals.append(main_signal)
+            reasons.append(main_reason)
+            
+            # --- Тренд настроения ---
+            trend_signal, trend_reason = self._analyze_trend(metrics)
+            signals.append(trend_signal)
+            if trend_reason:
+                reasons.append(trend_reason)
+            
+            # --- Экстремум и его длительность ---
+            if metrics.is_extreme:
+                extreme_signal, extreme_reason = self._analyze_extreme(metrics)
+                signals.append(extreme_signal)
+                reasons.append(extreme_reason)
+            
+            # --- Сравнение со средним ---
+            avg_signal, avg_reason = self._compare_with_average(metrics)
+            signals.append(avg_signal)
+            if avg_reason:
+                reasons.append(avg_reason)
+            
+            # Итоговый сигнал
+            avg_signal_value = sum(signals) / len(signals) if signals else 0
+            
+            if avg_signal_value > 0.5:
+                signal_type = SignalType.BULLISH
+            elif avg_signal_value < -0.5:
+                signal_type = SignalType.BEARISH
+            else:
+                signal_type = SignalType.NEUTRAL
+            
+            # Уверенность выше при экстремумах
+            confidence = 0.4
+            if metrics.is_extreme:
+                confidence = 0.75
+            elif fg_value < 30 or fg_value > 70:
+                confidence = 0.6
+            
+            output_data = {
+                "fear_greed": metrics.fear_greed_value,
+                "classification": metrics.fear_greed_classification,
+                "change_24h": metrics.sentiment_change_24h,
+                "change_7d": metrics.sentiment_change_7d,
+                "trend": metrics.sentiment_trend,
+                "is_extreme": metrics.is_extreme,
+                "extreme_type": metrics.extreme_type,
+                "days_in_extreme": metrics.days_in_extreme,
+                "avg_30d": round(metrics.avg_30d, 1)
+            }
+            
+            return Signal(
+                source=self.name,
+                symbol=symbol,
+                signal_type=signal_type,
+                confidence=confidence,
+                reason=" | ".join([r for r in reasons if r]),
+                data=output_data
+            )
+        finally:
+            # Закрываем сессию после анализа
+            try:
+                await self.close()
+            except Exception:
+                pass
     
     def _analyze_fear_greed(self, metrics: SentimentMetrics) -> Tuple[float, str]:
         """Анализ Fear & Greed как контр-индикатора"""

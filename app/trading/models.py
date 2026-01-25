@@ -83,13 +83,15 @@ class TradeSignal:
     is_executed: bool = False
     
     def to_dict(self) -> Dict:
+        direction_val = self.direction.value if hasattr(self.direction, 'value') else str(self.direction)
+        strength_val = self.strength.value if hasattr(self.strength, 'value') else str(self.strength)
         return {
             "id": self.id,
             "symbol": self.symbol,
-            "direction": self.direction.value,
+            "direction": direction_val,
             "score": self.score,
             "confidence": self.confidence,
-            "strength": self.strength.value,
+            "strength": strength_val,
             "entry_price": self.entry_price,
             "stop_loss": self.stop_loss,
             "take_profit": self.take_profit,
@@ -174,12 +176,13 @@ class Position:
             return current_price <= self.take_profit
     
     def to_dict(self) -> Dict:
+        direction_val = self.direction.value if hasattr(self.direction, 'value') else str(self.direction)
         return {
             "id": self.id,
             "user_id": self.user_id,
             "signal_id": self.signal_id,
             "symbol": self.symbol,
-            "direction": self.direction.value,
+            "direction": direction_val,
             "entry_price": self.entry_price,
             "current_price": self.current_price,
             "exit_price": self.exit_price,

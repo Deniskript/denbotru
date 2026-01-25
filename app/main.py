@@ -17,6 +17,8 @@ from app.services.data_providers.bybit import bybit_provider
 
 # Import handlers
 from app.handlers import start, analysis, subscription, alerts
+from app.handlers import trading_commands
+from app.handlers.trading_mode import router as trading_mode_router
 
 # Import middlewares
 from app.middlewares.auth import AuthMiddleware
@@ -25,6 +27,9 @@ from app.middlewares.subscription import SubscriptionMiddleware
 
 # Import Trading Engine
 from app.trading import TradingEngine
+
+# Import Trading Notifier
+from app.trading.notifier import init_notifier
 
 # Configure logging
 settings.setup_logging()
@@ -96,16 +101,17 @@ async def send_notification_to_users(text: str, users: list = None, signal_score
 
 async def on_signal_generated(signal):
     """Callback when new trading signal is generated."""
-    logger.info(f"📊 New signal: {signal.symbol} {signal.direction.value} (score: {signal.score:.1f})")
+    direction_str = signal.direction.value if hasattr(signal.direction, 'value') else str(signal.direction)
+    logger.info(f"📊 New signal: {signal.symbol} {direction_str} (score: {signal.score:.1f})")
     
     # Prepare notification text
-    direction_emoji = "🟢" if signal.direction.value == "LONG" else "🔴"
+    direction_emoji = "🟢" if direction_str == "LONG" else "🔴"
     score_emoji = "🔥" if abs(signal.score) >= 70 else "📊"
     
     text = (
         f"{score_emoji} *НОВЫЙ СИГНАЛ*\n\n"
         f"🪙 *{signal.symbol}/USDT*\n"
-        f"{direction_emoji} Направление: *{signal.direction.value}*\n"
+        f"{direction_emoji} Направление: *{direction_str}*\n"
         f"📊 Score: *{signal.score:+.0f}*\n"
         f"🎯 Confidence: *{signal.confidence*100:.0f}%*\n"
     )
@@ -132,14 +138,15 @@ async def on_signal_generated(signal):
 
 async def on_position_opened(position, signal=None):
     """Callback when position is opened."""
-    logger.info(f"📈 Position opened: {position.symbol} {position.direction.value} @ ${position.entry_price:.2f}")
+    direction_str = position.direction.value if hasattr(position.direction, 'value') else str(position.direction)
+    logger.info(f"📈 Position opened: {position.symbol} {direction_str} @ ${position.entry_price:.2f}")
     
-    direction_emoji = "🟢" if position.direction.value == "LONG" else "🔴"
+    direction_emoji = "🟢" if direction_str == "LONG" else "🔴"
     
     text = (
         f"📈 *ПОЗИЦИЯ ОТКРЫТА*\n\n"
         f"🪙 *{position.symbol}/USDT*\n"
-        f"{direction_emoji} Направление: *{position.direction.value}*\n"
+        f"{direction_emoji} Направление: *{direction_str}*\n"
         f"💰 Вход: *${position.entry_price:,.2f}*\n"
         f"📏 Размер: *${position.size_usd:,.2f}*\n"
     )
@@ -302,6 +309,8 @@ def setup_routers():
     dp.include_router(analysis.router)
     dp.include_router(subscription.router)
     dp.include_router(alerts.router)
+    dp.include_router(trading_mode_router)
+    dp.include_router(trading_commands.router)
     
     logger.info("Routers registered")
 
@@ -328,6 +337,10 @@ async def main():
         
         # Startup
         await on_startup()
+        
+        # Initialize Trading Notifier
+        init_notifier(bot)
+        logger.info("✅ Trading Notifier initialized")
         
         # Start polling
         logger.info("Starting polling...")

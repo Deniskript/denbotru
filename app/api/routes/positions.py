@@ -99,7 +99,7 @@ async def get_positions(
 async def get_open_positions(
     user: TelegramUser = Depends(get_current_user)
 ):
-    """Получить открытые позиции"""
+    """Получить открытые позиции с актуальными ценами"""
     try:
         user_id = await get_user_id_from_telegram_id(user.id)
         
@@ -115,30 +115,53 @@ async def get_open_positions(
             user_id
         )
         
-        total_pnl = sum(float(row.get("pnl", 0)) for row in rows)
+        # Обновляем текущие цены
+        bybit = BybitProvider()
+        positions = []
+        total_pnl = 0
         
-        positions = [
-            PositionResponse(
+        for row in rows:
+            current_price = float(row.get("current_price", row["entry_price"]))
+            entry_price = float(row["entry_price"])
+            
+            # Пробуем получить актуальную цену
+            try:
+                new_price = await bybit.get_price(row["symbol"])
+                if new_price:
+                    current_price = new_price
+            except Exception:
+                pass
+            
+            # Пересчитываем PnL
+            if row["direction"] == "LONG":
+                pnl_percent = ((current_price - entry_price) / entry_price) * 100
+            else:
+                pnl_percent = ((entry_price - current_price) / entry_price) * 100
+            
+            pnl = float(row["size_usd"]) * (pnl_percent / 100)
+            total_pnl += pnl
+            
+            positions.append(PositionResponse(
                 id=row["id"],
                 symbol=row["symbol"],
                 direction=row["direction"],
-                entry_price=float(row["entry_price"]),
-                current_price=float(row.get("current_price", row["entry_price"])),
+                entry_price=entry_price,
+                current_price=current_price,
                 exit_price=float(row["exit_price"]) if row.get("exit_price") else None,
                 stop_loss=float(row["stop_loss"]),
                 take_profit=float(row["take_profit"]),
                 size_usd=float(row["size_usd"]),
-                pnl=float(row.get("pnl", 0)),
-                pnl_percent=float(row.get("pnl_percent", 0)),
+                pnl=pnl,
+                pnl_percent=pnl_percent,
                 status=row["status"],
                 entry_reason=row.get("entry_reason", ""),
                 exit_reason=row.get("exit_reason"),
                 trading_mode=row.get("trading_mode", "SWING"),
                 opened_at=row["opened_at"],
                 closed_at=row.get("closed_at")
-            )
-            for row in rows
-        ]
+            ))
+        
+        await bybit.close()
         
         return PositionListResponse(
             positions=positions,

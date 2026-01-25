@@ -16,23 +16,23 @@ SUPPORTED_COINS: List[Dict[str, str]] = [
     {"symbol": "AVAX", "name": "Avalanche", "coingecko_id": "avalanche-2"},
 ]
 
-# Free tier limitations
-FREE_ANALYSES_PER_DAY = 3
-FREE_TIER_COINS = ["BTC", "ETH", "BNB"]
-FREE_TIER_DELAY_MINUTES = 15
+# DEV MODE: Ограничения отключены на время разработки
+FREE_ANALYSES_PER_DAY = 99999  # Без лимита
+FREE_TIER_COINS = ["BTC", "ETH", "BNB", "SOL", "XRP", "ADA", "DOGE", "MATIC", "LINK", "AVAX"]  # Все монеты
+FREE_TIER_DELAY_MINUTES = 0  # Без задержки
 
 # Cache settings
 CACHE_TTL_SECONDS = 300  # 5 minutes
 CACHE_TTL_PRICE = 60  # 1 minute for prices
 CACHE_TTL_ANALYSIS = 1800  # 30 minutes for AI analysis
 
-# Rate limiting
+# Rate limiting (disabled for dev)
 RATE_LIMIT_WINDOW_SECONDS = 60
-RATE_LIMIT_MAX_REQUESTS = 10
+RATE_LIMIT_MAX_REQUESTS = 99999  # Без лимита
 
-# Subscription
-SUBSCRIPTION_PRICE_USD = 9.99
-SUBSCRIPTION_DURATION_DAYS = 30
+# Subscription (disabled for dev)
+SUBSCRIPTION_PRICE_USD = 0  # Бесплатно на время разработки
+SUBSCRIPTION_DURATION_DAYS = 9999
 
 # Technical analysis parameters
 RSI_PERIOD = 14
