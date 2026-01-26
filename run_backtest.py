@@ -57,15 +57,19 @@ async def run_backtest(
     hold_hours: int = 24,
     sl_percent: float = 2.0,
     tp_percent: float = 4.0,
-    min_score: int = 25,
-    min_consensus: int = 2,
+    min_score: int = 35,
+    min_consensus: int = 3,
+    min_confidence: float = 0.5,
+    cooldown: int = 6,
+    sl_atr: float = 2.0,
+    tp_atr: float = 4.0,
     use_real_modules: bool = True,
     use_brain_sl_tp: bool = True,
     download: bool = False,
     verbose: bool = True
 ):
     """
-    Запустить бэктест с Decision Brain
+    Запустить бэктест с Decision Brain + ЖЁСТКИЕ ФИЛЬТРЫ
     
     Args:
         symbol: Символ (BTC, ETH, etc.)
@@ -75,8 +79,12 @@ async def run_backtest(
         hold_hours: Максимальное время удержания
         sl_percent: Stop Loss % (fallback)
         tp_percent: Take Profit % (fallback)
-        min_score: Минимальный score для входа
-        min_consensus: Минимум голосов стратегий
+        min_score: Минимальный score для входа (по умолчанию 35)
+        min_consensus: Минимум голосов стратегий (по умолчанию 3)
+        min_confidence: Минимальная уверенность (по умолчанию 0.5)
+        cooldown: Свечей между сделками (по умолчанию 6)
+        sl_atr: Множитель ATR для Stop Loss (по умолчанию 2.0)
+        tp_atr: Множитель ATR для Take Profit (по умолчанию 4.0)
         use_real_modules: Использовать реальные модули бота
         use_brain_sl_tp: Использовать SL/TP от Brain
         download: Загрузить данные перед тестом
@@ -104,7 +112,7 @@ async def run_backtest(
         print(f"   Свечей: {data['total_candles']}")
         print(f"   Период: {data['start_date'][:10]} → {data['end_date'][:10]}")
     
-    # Создаём бэктестер с Decision Brain
+    # Создаём бэктестер с Decision Brain + ЖЁСТКИЕ ФИЛЬТРЫ
     backtester = Backtester(
         symbol=symbol,
         data_file=data_file,
@@ -114,6 +122,10 @@ async def run_backtest(
         tp_percent=tp_percent,
         min_score=min_score,
         min_consensus_votes=min_consensus,
+        min_confidence=min_confidence,
+        cooldown_candles=cooldown,
+        sl_atr=sl_atr,
+        tp_atr=tp_atr,
         use_brain_sl_tp=use_brain_sl_tp,
         use_real_modules=use_real_modules
     )
@@ -245,15 +257,43 @@ def main():
     parser.add_argument(
         "--min-score",
         type=int,
-        default=25,
-        help="Минимальный score для входа (по умолчанию: 25)"
+        default=35,
+        help="Минимальный score для входа (по умолчанию: 35)"
     )
     
     parser.add_argument(
         "--min-consensus",
         type=int,
-        default=2,
-        help="Минимум голосов стратегий для консенсуса (по умолчанию: 2)"
+        default=3,
+        help="Минимум голосов стратегий для консенсуса (по умолчанию: 3)"
+    )
+    
+    parser.add_argument(
+        "--min-confidence",
+        type=float,
+        default=0.5,
+        help="Минимальная уверенность (по умолчанию: 0.5)"
+    )
+    
+    parser.add_argument(
+        "--cooldown",
+        type=int,
+        default=6,
+        help="Минимум свечей между сделками (по умолчанию: 6)"
+    )
+    
+    parser.add_argument(
+        "--sl-atr",
+        type=float,
+        default=2.0,
+        help="Множитель ATR для Stop Loss (по умолчанию: 2.0)"
+    )
+    
+    parser.add_argument(
+        "--tp-atr",
+        type=float,
+        default=4.0,
+        help="Множитель ATR для Take Profit (по умолчанию: 4.0)"
     )
     
     # Brain параметры
@@ -331,6 +371,10 @@ def main():
         "tp_percent": args.tp,
         "min_score": args.min_score,
         "min_consensus": args.min_consensus,
+        "min_confidence": args.min_confidence,
+        "cooldown": args.cooldown,
+        "sl_atr": args.sl_atr,
+        "tp_atr": args.tp_atr,
         "use_real_modules": not args.no_real_modules,
         "use_brain_sl_tp": not args.no_brain_sl_tp,
         "download": args.download,

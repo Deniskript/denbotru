@@ -309,8 +309,12 @@ class Backtester:
         max_hold_hours: int = 24,
         sl_percent: float = 2.0,
         tp_percent: float = 4.0,
-        min_score: int = 25,
-        min_consensus_votes: int = 2,
+        min_score: int = 35,
+        min_consensus_votes: int = 3,
+        min_confidence: float = 0.5,
+        cooldown_candles: int = 6,
+        sl_atr: float = 2.0,
+        tp_atr: float = 4.0,
         use_brain_sl_tp: bool = True,
         use_real_modules: bool = True
     ):
@@ -324,8 +328,12 @@ class Backtester:
             max_hold_hours: Максимальное время удержания позиции
             sl_percent: Stop Loss в процентах (fallback)
             tp_percent: Take Profit в процентах (fallback)
-            min_score: Минимальный score для открытия сделки
-            min_consensus_votes: Минимум голосов стратегий
+            min_score: Минимальный score для открытия сделки (по умолчанию 35)
+            min_consensus_votes: Минимум голосов стратегий (по умолчанию 3)
+            min_confidence: Минимальная уверенность (по умолчанию 0.5)
+            cooldown_candles: Минимум свечей между сделками (по умолчанию 6)
+            sl_atr: Множитель ATR для Stop Loss (по умолчанию 2.0)
+            tp_atr: Множитель ATR для Take Profit (по умолчанию 4.0)
             use_brain_sl_tp: Использовать SL/TP от Brain
             use_real_modules: Использовать реальные модули бота
         """
@@ -339,6 +347,10 @@ class Backtester:
         self.tp_percent = tp_percent
         self.min_score = min_score
         self.min_consensus_votes = min_consensus_votes
+        self.min_confidence = min_confidence
+        self.cooldown_candles = cooldown_candles
+        self.sl_atr = sl_atr
+        self.tp_atr = tp_atr
         self.use_brain_sl_tp = use_brain_sl_tp
         self.use_real_modules = use_real_modules
         
@@ -360,6 +372,10 @@ class Backtester:
             symbol=self.symbol,
             min_score=min_score,
             min_consensus_votes=min_consensus_votes,
+            min_confidence=min_confidence,
+            cooldown_candles=cooldown_candles,
+            sl_atr_multiplier=sl_atr,
+            tp_atr_multiplier=tp_atr,
             use_real_modules=use_real_modules
         )
         
@@ -370,12 +386,13 @@ class Backtester:
         logger.info(
             f"Backtester initialized: {symbol} | "
             f"{self.start_date.date()} → {self.end_date.date()} | "
-            f"use_real_modules={use_real_modules}"
+            f"min_score={min_score}, min_consensus={min_consensus_votes}, "
+            f"cooldown={cooldown_candles}, use_real={use_real_modules}"
         )
     
     async def _analyze(self, current_time: datetime) -> Optional[BrainSignal]:
         """
-        Анализ рынка через Brain Adapter
+        Анализ рынка через Brain Adapter с передачей current_index для cooldown
         
         Args:
             current_time: Текущее время симуляции
@@ -384,7 +401,11 @@ class Backtester:
             BrainSignal или None
         """
         try:
-            return await self.brain.analyze(timestamp=current_time)
+            # Передаём current_index для работы cooldown фильтра
+            return await self.brain.analyze(
+                timestamp=current_time,
+                current_index=self.simulator._current_idx
+            )
         except Exception as e:
             logger.error(f"Brain analysis error: {e}")
             return None
@@ -519,12 +540,19 @@ class Backtester:
         )
         
         if verbose:
-            print(f"\n🚀 Запуск бэктеста {self.symbol} с Decision Brain")
+            print(f"\n🚀 Запуск бэктеста {self.symbol} с Decision Brain + ЖЁСТКИЕ ФИЛЬТРЫ")
             print(f"   Период: {self.start_date.date()} → {self.end_date.date()}")
             print(f"   Параметры: check={self.check_interval_hours}h, hold={self.max_hold_hours}h")
-            print(f"   SL/TP: {self.sl_percent}% / {self.tp_percent}% (fallback)")
-            print(f"   Min Score: ±{self.min_score}, Min Consensus: {self.min_consensus_votes}")
-            print(f"   Real Modules: {self.use_real_modules}")
+            print(f"   ┌─────────────────────────────────────────────────────")
+            print(f"   │ ФИЛЬТРЫ:")
+            print(f"   │  • Min Score: ±{self.min_score}")
+            print(f"   │  • Min Consensus: {self.min_consensus_votes}/5 стратегий")
+            print(f"   │  • Min Confidence: {self.min_confidence}")
+            print(f"   │  • Cooldown: {self.cooldown_candles} свечей между сделками")
+            print(f"   │  • SL/TP ATR: {self.sl_atr}x / {self.tp_atr}x")
+            print(f"   │  • Fallback SL/TP: {self.sl_percent}% / {self.tp_percent}%")
+            print(f"   │  • Real Modules: {self.use_real_modules}")
+            print(f"   └─────────────────────────────────────────────────────")
             print()
         
         # Устанавливаем начальное время

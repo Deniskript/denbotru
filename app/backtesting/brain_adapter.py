@@ -63,29 +63,59 @@ class BrainAdapter:
     - MarketRegimeDetector для определения режима рынка
     - ConsensusEngine для голосования стратегий
     - 5 торговых стратегий
+    
+    ЖЁСТКИЕ ФИЛЬТРЫ для предотвращения овертрейдинга:
+    - Минимум 3 из 5 стратегий должны согласиться
+    - Cooldown между сделками (минимум N свечей)
+    - Фильтр по режиму рынка (не торгуем в опасных режимах)
+    - Фильтр по волатильности (ATR)
+    - Фильтр подтверждения тренда (EMA200)
     """
     
     def __init__(
         self, 
         data_provider: HistoricalDataProvider,
         symbol: str,
-        min_score: int = 25,
-        min_consensus_votes: int = 2,
+        min_score: int = 35,
+        min_consensus_votes: int = 3,
+        min_confidence: float = 0.5,
+        cooldown_candles: int = 6,
+        sl_atr_multiplier: float = 2.0,
+        tp_atr_multiplier: float = 4.0,
         use_real_modules: bool = True
     ):
         """
         Args:
             data_provider: Провайдер исторических данных
             symbol: Символ для торговли
-            min_score: Минимальный score для сигнала
-            min_consensus_votes: Минимум голосов для консенсуса
+            min_score: Минимальный score для сигнала (по умолчанию 35)
+            min_consensus_votes: Минимум голосов для консенсуса (по умолчанию 3)
+            min_confidence: Минимальная уверенность (по умолчанию 0.5)
+            cooldown_candles: Минимум свечей между сделками (по умолчанию 6)
+            sl_atr_multiplier: Множитель ATR для Stop Loss (по умолчанию 2.0)
+            tp_atr_multiplier: Множитель ATR для Take Profit (по умолчанию 4.0)
             use_real_modules: Использовать реальные модули или fallback
         """
         self.data_provider = data_provider
         self.symbol = symbol.upper()
         self.min_score = min_score
         self.min_consensus_votes = min_consensus_votes
+        self.min_confidence = min_confidence
+        self.cooldown_candles = cooldown_candles
+        self.sl_atr_multiplier = sl_atr_multiplier
+        self.tp_atr_multiplier = tp_atr_multiplier
         self.use_real_modules = use_real_modules
+        
+        # Трекинг для cooldown
+        self.last_signal_index = -100
+        
+        # Опасные режимы рынка - НЕ торгуем
+        self.forbidden_regimes = [
+            "choppy",
+            "manipulation", 
+            "high_volatility",
+            "uncertain"
+        ]
         
         # Инициализируем компоненты
         self._technical_module = None
@@ -96,15 +126,27 @@ class BrainAdapter:
         # Мокнутые данные
         self._mocked_data = MockedModuleData()
         
-        # Статистика
+        # Расширенная статистика
         self.stats = {
             "total_analyses": 0,
             "signals_generated": 0,
             "module_errors": 0,
-            "fallback_used": 0
+            "fallback_used": 0,
+            # Статистика фильтров
+            "filtered_by_cooldown": 0,
+            "filtered_by_regime": 0,
+            "filtered_by_consensus": 0,
+            "filtered_by_score": 0,
+            "filtered_by_trend": 0,
+            "filtered_by_volatility": 0,
+            "filtered_by_confidence": 0
         }
         
-        logger.info(f"BrainAdapter initialized for {symbol}, use_real_modules={use_real_modules}")
+        logger.info(
+            f"BrainAdapter initialized for {symbol} | "
+            f"min_score={min_score}, min_consensus={min_consensus_votes}, "
+            f"cooldown={cooldown_candles}, use_real={use_real_modules}"
+        )
     
     async def _init_modules(self):
         """Ленивая инициализация модулей"""
@@ -163,13 +205,21 @@ class BrainAdapter:
         else:
             self._strategies = []
     
-    async def analyze(self, timestamp: Optional[datetime] = None) -> Optional[BrainSignal]:
+    async def analyze(self, timestamp: Optional[datetime] = None, current_index: int = 0) -> Optional[BrainSignal]:
         """
-        Полный анализ как в реальном боте.
-        Использует все модули и стратегии.
+        Полный анализ как в реальном боте с ЖЁСТКИМИ ФИЛЬТРАМИ.
+        
+        Фильтры:
+        1. Cooldown между сделками
+        2. Режим рынка (не торгуем в опасных)
+        3. Консенсус стратегий (минимум N голосов)
+        4. Технический score (минимальный порог)
+        5. Подтверждение тренда (EMA200)
+        6. Волатильность (ATR в пределах нормы)
         
         Args:
             timestamp: Временная метка для логирования
+            current_index: Текущий индекс свечи (для cooldown)
             
         Returns:
             BrainSignal или None если нет сигнала
@@ -177,91 +227,187 @@ class BrainAdapter:
         self.stats["total_analyses"] += 1
         reasons = []
         
+        # ═══════════════════════════════════════════════════════════════════
+        # ФИЛЬТР 1: Cooldown между сделками
+        # ═══════════════════════════════════════════════════════════════════
+        if current_index > 0 and current_index - self.last_signal_index < self.cooldown_candles:
+            self.stats["filtered_by_cooldown"] += 1
+            return None
+        
         await self._init_modules()
         await self._init_strategies()
         
-        # 1. Получаем исторические данные
+        # Получаем исторические данные
         ohlcv = self.data_provider.get_ohlcv(self.symbol, self.data_provider.interval, limit=200)
         
         if not ohlcv["closes"] or len(ohlcv["closes"]) < 50:
-            reasons.append("Not enough data")
+            reasons.append("❌ Недостаточно данных")
             return None
         
         current_price = ohlcv["closes"][-1]
+        closes = ohlcv["closes"]
+        highs = ohlcv["highs"]
+        lows = ohlcv["lows"]
         
-        # 2. Технический анализ
+        # Предварительные расчёты
+        atr = self._calc_atr(highs, lows, closes)
+        atr_percent = (atr / current_price) * 100 if current_price > 0 else 0
+        ema_50 = self._calc_ema(closes, 50)
+        ema_200 = self._calc_ema(closes, 200) if len(closes) >= 200 else ema_50
+        adx = self._calc_adx(highs, lows, closes, 14)
+        
+        # ═══════════════════════════════════════════════════════════════════
+        # ФИЛЬТР 2: Режим рынка
+        # ═══════════════════════════════════════════════════════════════════
+        market_regime = self._detect_regime_strict(ohlcv, adx, atr_percent)
+        
+        if market_regime in self.forbidden_regimes:
+            self.stats["filtered_by_regime"] += 1
+            reasons.append(f"❌ Опасный режим: {market_regime}")
+            return None
+        
+        reasons.append(f"✅ Режим: {market_regime}")
+        
+        # ═══════════════════════════════════════════════════════════════════
+        # ФИЛЬТР 3: Волатильность (ATR)
+        # ═══════════════════════════════════════════════════════════════════
+        if atr_percent > 5.0:
+            self.stats["filtered_by_volatility"] += 1
+            reasons.append(f"❌ Высокая волатильность: ATR={atr_percent:.1f}%")
+            return None
+        
+        if atr_percent < 0.3:
+            self.stats["filtered_by_volatility"] += 1
+            reasons.append(f"❌ Низкая волатильность: ATR={atr_percent:.1f}%")
+            return None
+        
+        reasons.append(f"✅ ATR: {atr_percent:.2f}%")
+        
+        # Технический анализ
         tech_result = await self._run_technical_analysis(ohlcv)
         technical_score = tech_result.get("score", 0)
         tech_data = tech_result.get("data", {})
         
-        reasons.append(f"Tech score: {technical_score:.0f}")
-        
-        # 3. Определяем режим рынка
-        market_regime = await self._detect_market_regime(tech_result)
-        reasons.append(f"Regime: {market_regime}")
-        
-        # 4. Голосование стратегий
+        # Голосование стратегий
         strategy_votes, consensus_type, consensus_direction = await self._collect_strategy_votes(
             ohlcv, current_price, tech_result, market_regime
         )
         
-        reasons.append(f"Consensus: {consensus_type}")
-        
-        vote_summary = {k: v for k, v in strategy_votes.items() if v != "NEUTRAL"}
-        if vote_summary:
-            reasons.append(f"Votes: {vote_summary}")
-        
-        # 5. Определяем финальное направление
-        final_direction = await self._determine_direction(
-            technical_score, consensus_direction, strategy_votes
-        )
-        
-        if final_direction == "NEUTRAL":
-            return None
-        
-        # 6. Проверяем пороги
-        if abs(technical_score) < self.min_score:
-            reasons.append(f"Score {abs(technical_score):.0f} < min {self.min_score}")
-            return None
-        
+        # Подсчёт голосов
         long_votes = sum(1 for v in strategy_votes.values() if v == "LONG")
         short_votes = sum(1 for v in strategy_votes.values() if v == "SHORT")
-        direction_votes = long_votes if final_direction == "LONG" else short_votes
         
-        if direction_votes < self.min_consensus_votes and self._strategies:
-            reasons.append(f"Votes {direction_votes} < min {self.min_consensus_votes}")
+        # ═══════════════════════════════════════════════════════════════════
+        # ФИЛЬТР 4: Консенсус стратегий
+        # ═══════════════════════════════════════════════════════════════════
+        if long_votes >= self.min_consensus_votes:
+            final_direction = "LONG"
+            consensus_strength = long_votes / 5
+        elif short_votes >= self.min_consensus_votes:
+            final_direction = "SHORT"
+            consensus_strength = short_votes / 5
+        else:
+            self.stats["filtered_by_consensus"] += 1
+            reasons.append(f"❌ Слабый консенсус: LONG={long_votes}, SHORT={short_votes}, нужно {self.min_consensus_votes}")
             return None
         
-        # 7. Рассчитываем SL/TP
-        atr = self._calc_atr(ohlcv["highs"], ohlcv["lows"], ohlcv["closes"])
-        entry_price, stop_loss, take_profit = self._calculate_levels(
-            current_price, final_direction, atr, tech_data
-        )
+        direction_votes = long_votes if final_direction == "LONG" else short_votes
+        reasons.append(f"✅ Консенсус {direction_votes}/5 стратегий для {final_direction}")
         
-        # 8. Рассчитываем confidence
-        confidence = self._calculate_confidence(
-            technical_score, direction_votes, len(self._strategies) if self._strategies else 5
-        )
+        # ═══════════════════════════════════════════════════════════════════
+        # ФИЛЬТР 5: Технический score
+        # ═══════════════════════════════════════════════════════════════════
+        if final_direction == "LONG" and technical_score < self.min_score:
+            self.stats["filtered_by_score"] += 1
+            reasons.append(f"❌ Score слишком низкий для LONG: {technical_score:.0f} < {self.min_score}")
+            return None
+        
+        if final_direction == "SHORT" and technical_score > -self.min_score:
+            self.stats["filtered_by_score"] += 1
+            reasons.append(f"❌ Score слишком высокий для SHORT: {technical_score:.0f} > -{self.min_score}")
+            return None
+        
+        reasons.append(f"✅ Score: {technical_score:.0f}")
+        
+        # ═══════════════════════════════════════════════════════════════════
+        # ФИЛЬТР 6: Подтверждение тренда (EMA200)
+        # ═══════════════════════════════════════════════════════════════════
+        trend_confirmed = True
+        
+        if final_direction == "LONG" and current_price < ema_200:
+            # LONG против глобального тренда - нужно больше подтверждений
+            if direction_votes < 4:
+                self.stats["filtered_by_trend"] += 1
+                reasons.append(f"❌ LONG против тренда (цена < EMA200) без сильного консенсуса (нужно 4 голоса, есть {direction_votes})")
+                return None
+            reasons.append(f"⚠️ LONG против тренда, но сильный консенсус ({direction_votes}/5)")
+            trend_confirmed = False
+        
+        if final_direction == "SHORT" and current_price > ema_200:
+            # SHORT против глобального тренда - нужно больше подтверждений
+            if direction_votes < 4:
+                self.stats["filtered_by_trend"] += 1
+                reasons.append(f"❌ SHORT против тренда (цена > EMA200) без сильного консенсуса (нужно 4 голоса, есть {direction_votes})")
+                return None
+            reasons.append(f"⚠️ SHORT против тренда, но сильный консенсус ({direction_votes}/5)")
+            trend_confirmed = False
+        
+        if trend_confirmed:
+            reasons.append(f"✅ Тренд подтверждён (EMA200)")
+        
+        # ═══════════════════════════════════════════════════════════════════
+        # ВСЕ ФИЛЬТРЫ ПРОЙДЕНЫ - ГЕНЕРИРУЕМ СИГНАЛ
+        # ═══════════════════════════════════════════════════════════════════
+        
+        # Улучшенный расчёт SL/TP на основе ATR
+        if final_direction == "LONG":
+            stop_loss = current_price - (atr * self.sl_atr_multiplier)
+            take_profit = current_price + (atr * self.tp_atr_multiplier)
+        else:
+            stop_loss = current_price + (atr * self.sl_atr_multiplier)
+            take_profit = current_price - (atr * self.tp_atr_multiplier)
+        
+        # Рассчитываем confidence
+        confidence = consensus_strength * min(abs(technical_score) / 100, 1.0)
+        
+        # ═══════════════════════════════════════════════════════════════════
+        # ФИЛЬТР 7: Минимальная confidence
+        # ═══════════════════════════════════════════════════════════════════
+        if confidence < self.min_confidence:
+            self.stats["filtered_by_confidence"] += 1
+            reasons.append(f"❌ Низкая уверенность: {confidence:.2f} < {self.min_confidence}")
+            return None
+        
+        # Обновляем cooldown
+        if current_index > 0:
+            self.last_signal_index = current_index
         
         self.stats["signals_generated"] += 1
+        
+        # Добавляем vote details
+        vote_summary = {k: v for k, v in strategy_votes.items() if v != "NEUTRAL"}
+        reasons.append(f"Голоса: {vote_summary}")
         
         return BrainSignal(
             direction=final_direction,
             score=technical_score,
             confidence=confidence,
-            entry_price=entry_price,
+            entry_price=current_price,
             stop_loss=stop_loss,
             take_profit=take_profit,
             market_regime=market_regime,
-            consensus_type=consensus_type,
+            consensus_type=f"strong_{direction_votes}_of_5",
             strategies_voted=strategy_votes,
             technical_score=technical_score,
             reasons=reasons,
             indicators={
                 "rsi": tech_data.get("rsi_14", tech_data.get("rsi", 50)),
                 "ema_21": tech_data.get("ema_21", tech_data.get("ema_short", current_price)),
-                "ema_50": tech_data.get("ema_50", tech_data.get("ema_medium", current_price)),
-                "atr": atr
+                "ema_50": ema_50,
+                "ema_200": ema_200,
+                "atr": atr,
+                "atr_percent": atr_percent,
+                "adx": adx
             }
         )
     
@@ -502,6 +648,68 @@ class BrainAdapter:
         
         if adx < 20:
             return "ranging"
+        
+        return "uncertain"
+    
+    def _detect_regime_strict(self, ohlcv: Dict, adx: float, atr_percent: float) -> str:
+        """
+        Определение режима рынка с ЖЁСТКИМИ критериями.
+        Используется для фильтрации опасных условий.
+        
+        Args:
+            ohlcv: OHLCV данные
+            adx: Значение ADX
+            atr_percent: ATR в процентах от цены
+            
+        Returns:
+            Строка с названием режима
+        """
+        closes = ohlcv["closes"]
+        highs = ohlcv["highs"]
+        lows = ohlcv["lows"]
+        
+        if len(closes) < 50:
+            return "uncertain"
+        
+        # EMA для направления
+        ema_20 = self._calc_ema(closes, 20)
+        ema_50 = self._calc_ema(closes, 50)
+        
+        # Проверка на высокую волатильность
+        if atr_percent > 4.5:
+            return "high_volatility"
+        
+        # Проверка на choppy рынок (много разворотов)
+        if adx < 20:
+            # Считаем количество разворотов за последние 20 свечей
+            recent_highs = highs[-20:]
+            recent_lows = lows[-20:]
+            reversals = 0
+            
+            for i in range(2, len(recent_highs)):
+                # Swing high: предыдущий high выше соседних
+                if recent_highs[i-1] > recent_highs[i-2] and recent_highs[i-1] > recent_highs[i]:
+                    reversals += 1
+                # Swing low: предыдущий low ниже соседних
+                if recent_lows[i-1] < recent_lows[i-2] and recent_lows[i-1] < recent_lows[i]:
+                    reversals += 1
+            
+            if reversals > 8:  # Много разворотов = choppy
+                return "choppy"
+            
+            return "ranging"
+        
+        # Проверка на тренд
+        if adx > 30:
+            if ema_20 > ema_50:
+                return "strong_uptrend"
+            else:
+                return "strong_downtrend"
+        elif adx > 22:
+            if ema_20 > ema_50:
+                return "uptrend"
+            else:
+                return "downtrend"
         
         return "uncertain"
     
