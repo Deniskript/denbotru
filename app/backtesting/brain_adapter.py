@@ -110,11 +110,13 @@ class BrainAdapter:
         self.last_signal_index = -100
         
         # Опасные режимы рынка - НЕ торгуем
+        # strong_downtrend добавлен на основе бэктеста (0% Win Rate)
         self.forbidden_regimes = [
             "choppy",
             "manipulation", 
             "high_volatility",
-            "uncertain"
+            "uncertain",
+            "strong_downtrend"  # 0% WR на BTC 2024
         ]
         
         # Инициализируем компоненты
