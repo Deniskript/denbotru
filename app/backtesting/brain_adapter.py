@@ -82,7 +82,13 @@ class BrainAdapter:
         cooldown_candles: int = 4,
         sl_atr_multiplier: float = 1.5,
         tp_atr_multiplier: float = 3.0,
-        use_real_modules: bool = True
+        use_real_modules: bool = True,
+        # Скальпинг параметры (процентные SL/TP)
+        scalping_mode: bool = False,
+        sl_percent: float = 0.75,
+        tp_percent: float = 1.5,
+        min_atr_percent: float = 0.1,
+        max_atr_percent: float = 2.0
     ):
         """
         Args:
@@ -95,6 +101,11 @@ class BrainAdapter:
             sl_atr_multiplier: Множитель ATR для Stop Loss (по умолчанию 1.5)
             tp_atr_multiplier: Множитель ATR для Take Profit (по умолчанию 3.0)
             use_real_modules: Использовать реальные модули или fallback
+            scalping_mode: Режим скальпинга (процентные SL/TP вместо ATR)
+            sl_percent: Stop Loss в процентах для скальпинга (по умолчанию 0.75%)
+            tp_percent: Take Profit в процентах для скальпинга (по умолчанию 1.5%)
+            min_atr_percent: Минимальная волатильность ATR% (по умолчанию 0.1%)
+            max_atr_percent: Максимальная волатильность ATR% (по умолчанию 2.0%)
         """
         self.data_provider = data_provider
         self.symbol = symbol.upper()
@@ -106,21 +117,30 @@ class BrainAdapter:
         self.tp_atr_multiplier = tp_atr_multiplier
         self.use_real_modules = use_real_modules
         
+        # Скальпинг параметры
+        self.scalping_mode = scalping_mode
+        self.sl_percent = sl_percent
+        self.tp_percent = tp_percent
+        self.min_atr_percent = min_atr_percent
+        self.max_atr_percent = max_atr_percent
+        
         # Трекинг для cooldown
         self.last_signal_index = -100
         
-        # Опасные режимы рынка - НЕ торгуем
-        # На основе бэктеста 2024:
-        # - strong_downtrend: 0% WR
-        # - downtrend: 0% WR
-        # - strong_uptrend для BTC: 33% WR (покупаем на вершинах)
+        # Опасные режимы рынка
+        # По результатам бэктестов:
+        # - ranging: +10% PnL ✅
+        # - uptrend: +22% PnL ✅
+        # - downtrend: +0.85% PnL ✅
+        # - strong_uptrend: -34% PnL ❌ (покупаем на вершинах!)
+        # - strong_downtrend: -42% PnL ❌ (продаём на дне!)
         self.forbidden_regimes = [
-            "choppy",
-            "manipulation", 
-            "high_volatility",
-            "uncertain",
-            "strong_downtrend",
-            "downtrend"
+            "choppy",           # Пилообразный рынок - убыточно
+            "manipulation",     # Манипуляции - опасно
+            "high_volatility",  # Слишком волатильно
+            "strong_uptrend",   # -34% PnL! Покупаем на вершинах
+            "strong_downtrend"  # -42% PnL! Продаём на дне
+            # Торгуем только: uptrend, downtrend, ranging
         ]
         
         # Инициализируем компоненты
@@ -277,14 +297,14 @@ class BrainAdapter:
         # ═══════════════════════════════════════════════════════════════════
         # ФИЛЬТР 3: Волатильность (ATR)
         # ═══════════════════════════════════════════════════════════════════
-        if atr_percent > 5.0:
+        if atr_percent > self.max_atr_percent:
             self.stats["filtered_by_volatility"] += 1
-            reasons.append(f"❌ Высокая волатильность: ATR={atr_percent:.1f}%")
+            reasons.append(f"❌ Высокая волатильность: ATR={atr_percent:.1f}% > {self.max_atr_percent}%")
             return None
         
-        if atr_percent < 0.3:
+        if atr_percent < self.min_atr_percent:
             self.stats["filtered_by_volatility"] += 1
-            reasons.append(f"❌ Низкая волатильность: ATR={atr_percent:.1f}%")
+            reasons.append(f"❌ Низкая волатильность: ATR={atr_percent:.1f}% < {self.min_atr_percent}%")
             return None
         
         reasons.append(f"✅ ATR: {atr_percent:.2f}%")
@@ -365,13 +385,24 @@ class BrainAdapter:
         # ВСЕ ФИЛЬТРЫ ПРОЙДЕНЫ - ГЕНЕРИРУЕМ СИГНАЛ
         # ═══════════════════════════════════════════════════════════════════
         
-        # Улучшенный расчёт SL/TP на основе ATR
-        if final_direction == "LONG":
-            stop_loss = current_price - (atr * self.sl_atr_multiplier)
-            take_profit = current_price + (atr * self.tp_atr_multiplier)
+        # Расчёт SL/TP
+        if self.scalping_mode:
+            # Скальпинг режим - процентные SL/TP
+            if final_direction == "LONG":
+                stop_loss = current_price * (1 - self.sl_percent / 100)
+                take_profit = current_price * (1 + self.tp_percent / 100)
+            else:
+                stop_loss = current_price * (1 + self.sl_percent / 100)
+                take_profit = current_price * (1 - self.tp_percent / 100)
+            reasons.append(f"SL/TP: {self.sl_percent}% / {self.tp_percent}% (скальпинг)")
         else:
-            stop_loss = current_price + (atr * self.sl_atr_multiplier)
-            take_profit = current_price - (atr * self.tp_atr_multiplier)
+            # Стандартный режим - ATR-based SL/TP
+            if final_direction == "LONG":
+                stop_loss = current_price - (atr * self.sl_atr_multiplier)
+                take_profit = current_price + (atr * self.tp_atr_multiplier)
+            else:
+                stop_loss = current_price + (atr * self.sl_atr_multiplier)
+                take_profit = current_price - (atr * self.tp_atr_multiplier)
         
         # Рассчитываем confidence
         confidence = consensus_strength * min(abs(technical_score) / 100, 1.0)
@@ -808,7 +839,12 @@ class BrainAdapter:
     
     def _improved_strategy_votes(self, ohlcv: Dict, current_price: float, tech_result: Dict) -> Dict[str, str]:
         """
-        Улучшенные стратегии с более точными сигналами
+        УМНЫЕ СТРАТЕГИИ с учётом режима рынка
+        
+        Ключевой принцип:
+        - В UPTREND: покупаем на откатах к EMA, не на вершинах!
+        - В DOWNTREND: продаём на отскоках к EMA, не на дне!
+        - В RANGING: торгуем от границ диапазона
         
         Args:
             ohlcv: OHLCV данные
@@ -823,24 +859,274 @@ class BrainAdapter:
         lows = ohlcv["lows"]
         volumes = ohlcv["volumes"]
         
+        # Рассчитываем показатели для определения режима
+        atr = self._calc_atr(highs, lows, closes)
+        atr_percent = (atr / closes[-1]) * 100 if closes[-1] > 0 else 0
+        adx = self._calc_adx(highs, lows, closes, 14)
+        
+        # Определяем режим рынка
+        regime = self._detect_regime_strict(ohlcv, adx, atr_percent)
+        
         votes = {}
         
-        # 1. SCALPING STRATEGY - быстрые сделки на RSI + BB
-        votes["Scalping"] = self._scalping_strategy(closes, highs, lows, volumes, current_price)
+        # ═══════════════════════════════════════════════════════════════════
+        # АДАПТИВНАЯ ЛОГИКА ВХОДА ПО РЕЖИМУ
+        # ═══════════════════════════════════════════════════════════════════
         
-        # 2. SWING STRATEGY - среднесрочные по тренду
-        votes["Swing"] = self._swing_strategy(closes, highs, lows, volumes, current_price)
-        
-        # 3. SMART MONEY STRATEGY - зоны накопления/распределения
-        votes["SmartMoney"] = self._smart_money_strategy(closes, highs, lows, volumes, current_price)
-        
-        # 4. DIVERGENCE STRATEGY - дивергенции RSI
-        votes["Divergence"] = self._divergence_strategy(closes, highs, lows, current_price)
-        
-        # 5. TREND FOLLOWING - следование за трендом
-        votes["TrendFollowing"] = self._trend_following_strategy(closes, current_price)
+        if regime in ["uptrend", "strong_uptrend"]:
+            # В бычьем тренде - ТОЛЬКО покупки на откатах!
+            votes["TrendEntry"] = self._entry_in_uptrend(closes, highs, lows, current_price)
+            votes["Scalping"] = self._scalping_for_trend(closes, highs, lows, volumes, current_price, "LONG")
+            votes["SmartMoney"] = self._smart_money_strategy(closes, highs, lows, volumes, current_price)
+            votes["TrendFollowing"] = self._trend_following_strategy(closes, current_price)
+            # В uptrend НЕ шортим - либо LONG, либо NEUTRAL
+            swing_vote = self._swing_strategy(closes, highs, lows, volumes, current_price)
+            votes["Swing"] = swing_vote if swing_vote == "LONG" else "NEUTRAL"
+            
+        elif regime in ["downtrend", "strong_downtrend"]:
+            # В медвежьем тренде - ТОЛЬКО продажи на отскоках!
+            votes["TrendEntry"] = self._entry_in_downtrend(closes, highs, lows, current_price)
+            votes["Scalping"] = self._scalping_for_trend(closes, highs, lows, volumes, current_price, "SHORT")
+            votes["SmartMoney"] = self._smart_money_strategy(closes, highs, lows, volumes, current_price)
+            votes["TrendFollowing"] = self._trend_following_strategy(closes, current_price)
+            # В downtrend НЕ лонгуем - либо SHORT, либо NEUTRAL
+            swing_vote = self._swing_strategy(closes, highs, lows, volumes, current_price)
+            votes["Swing"] = swing_vote if swing_vote == "SHORT" else "NEUTRAL"
+            
+        else:  # ranging, weak_uptrend, weak_downtrend
+            # В боковике - торгуем от границ
+            votes["RangeEntry"] = self._entry_in_ranging(closes, highs, lows, current_price)
+            votes["Scalping"] = self._scalping_strategy(closes, highs, lows, volumes, current_price)
+            votes["SmartMoney"] = self._smart_money_strategy(closes, highs, lows, volumes, current_price)
+            votes["Divergence"] = self._divergence_strategy(closes, highs, lows, current_price)
+            votes["Swing"] = "NEUTRAL"  # В боковике свинг не работает
         
         return votes
+    
+    # ═══════════════════════════════════════════════════════════════════════
+    # НОВЫЕ МЕТОДЫ УМНОГО ВХОДА
+    # ═══════════════════════════════════════════════════════════════════════
+    
+    def _entry_in_uptrend(self, closes: List[float], highs: List[float], 
+                          lows: List[float], price: float) -> str:
+        """
+        Вход в БЫЧЬЕМ тренде - на ОТКАТЕ к EMA!
+        
+        НЕ покупаем на вершинах!
+        Ждём откат к EMA21 или EMA50, затем покупаем на отскоке.
+        """
+        if len(closes) < 50:
+            return "NEUTRAL"
+        
+        ema_21 = self._calc_ema(closes, 21)
+        ema_50 = self._calc_ema(closes, 50)
+        rsi = self._calc_rsi(closes, 14)
+        
+        # Подтверждаем uptrend (EMA21 > EMA50)
+        if not (ema_21 > ema_50):
+            return "NEUTRAL"
+        
+        # ═══════════════════════════════════════════════════════════════════
+        # УСЛОВИЯ ВХОДА НА ОТКАТЕ
+        # ═══════════════════════════════════════════════════════════════════
+        
+        # 1. Цена откатила к EMA21 (±1%)
+        pullback_to_ema21 = ema_21 * 0.99 <= price <= ema_21 * 1.01
+        
+        # 2. Или цена откатила к EMA50 (±1.5%)
+        pullback_to_ema50 = ema_50 * 0.985 <= price <= ema_50 * 1.015
+        
+        # 3. RSI НЕ перекуплен (не выше 60)
+        rsi_not_overbought = rsi <= 60
+        
+        # 4. RSI показывает готовность к росту (выше 35)
+        rsi_ready = rsi >= 35
+        
+        # 5. Текущая свеча зелёная (отскок начался)
+        bounce_started = closes[-1] > closes[-2] if len(closes) >= 2 else False
+        
+        # 6. Цена не слишком далеко от EMA21 (не выше 3%)
+        not_too_high = price <= ema_21 * 1.03
+        
+        # ВХОД: Откат + RSI ok + отскок начался
+        signals = 0
+        if pullback_to_ema21:
+            signals += 2  # Откат к EMA21 - сильный сигнал
+        if pullback_to_ema50:
+            signals += 2  # Откат к EMA50 - сильный сигнал
+        if rsi_not_overbought:
+            signals += 1
+        if rsi_ready:
+            signals += 1
+        if bounce_started:
+            signals += 1
+        if not_too_high:
+            signals += 1
+        
+        # Порог снижен до 3 для большего количества сигналов
+        if signals >= 3:
+            return "LONG"
+        
+        return "NEUTRAL"
+    
+    def _entry_in_downtrend(self, closes: List[float], highs: List[float],
+                            lows: List[float], price: float) -> str:
+        """
+        Вход в МЕДВЕЖЬЕМ тренде - на ОТСКОКЕ к EMA!
+        
+        НЕ продаём на дне!
+        Ждём отскок к EMA21 или EMA50, затем продаём на отбое.
+        """
+        if len(closes) < 50:
+            return "NEUTRAL"
+        
+        ema_21 = self._calc_ema(closes, 21)
+        ema_50 = self._calc_ema(closes, 50)
+        rsi = self._calc_rsi(closes, 14)
+        
+        # Подтверждаем downtrend (EMA21 < EMA50)
+        if not (ema_21 < ema_50):
+            return "NEUTRAL"
+        
+        # ═══════════════════════════════════════════════════════════════════
+        # УСЛОВИЯ ВХОДА НА ОТСКОКЕ
+        # ═══════════════════════════════════════════════════════════════════
+        
+        # 1. Цена отскочила к EMA21 (±1%)
+        bounce_to_ema21 = ema_21 * 0.99 <= price <= ema_21 * 1.01
+        
+        # 2. Или цена отскочила к EMA50 (±1.5%)
+        bounce_to_ema50 = ema_50 * 0.985 <= price <= ema_50 * 1.015
+        
+        # 3. RSI НЕ перепродан (не ниже 40)
+        rsi_not_oversold = rsi >= 40
+        
+        # 4. RSI показывает готовность к падению (ниже 65)
+        rsi_ready = rsi <= 65
+        
+        # 5. Текущая свеча красная (отбой начался)
+        rejection_started = closes[-1] < closes[-2] if len(closes) >= 2 else False
+        
+        # 6. Цена не слишком далеко от EMA21 (не ниже 3%)
+        not_too_low = price >= ema_21 * 0.97
+        
+        # ВХОД: Отскок + RSI ok + отбой начался
+        signals = 0
+        if bounce_to_ema21:
+            signals += 2
+        if bounce_to_ema50:
+            signals += 2
+        if rsi_not_oversold:
+            signals += 1
+        if rsi_ready:
+            signals += 1
+        if rejection_started:
+            signals += 1
+        if not_too_low:
+            signals += 1
+        
+        # Порог снижен до 3 для большего количества сигналов
+        if signals >= 3:
+            return "SHORT"
+        
+        return "NEUTRAL"
+    
+    def _entry_in_ranging(self, closes: List[float], highs: List[float],
+                          lows: List[float], price: float) -> str:
+        """
+        Вход в БОКОВИКЕ - от границ диапазона!
+        
+        Покупаем у поддержки (support), продаём у сопротивления (resistance).
+        """
+        if len(closes) < 30:
+            return "NEUTRAL"
+        
+        # Определяем границы диапазона за последние 30 свечей
+        resistance = max(highs[-30:])
+        support = min(lows[-30:])
+        range_size = resistance - support
+        
+        if range_size == 0:
+            return "NEUTRAL"
+        
+        # Зоны входа - 20% от границ
+        buy_zone = support + range_size * 0.20  # Нижние 20%
+        sell_zone = resistance - range_size * 0.20  # Верхние 20%
+        
+        rsi = self._calc_rsi(closes, 14)
+        
+        # LONG: у нижней границы + RSI перепродан
+        if price <= buy_zone:
+            if rsi <= 40:
+                return "LONG"
+            # Или отскок начался
+            if closes[-1] > closes[-2]:
+                return "LONG"
+        
+        # SHORT: у верхней границы + RSI перекуплен
+        if price >= sell_zone:
+            if rsi >= 60:
+                return "SHORT"
+            # Или отбой начался
+            if closes[-1] < closes[-2]:
+                return "SHORT"
+        
+        return "NEUTRAL"
+    
+    def _scalping_for_trend(self, closes: List[float], highs: List[float],
+                            lows: List[float], volumes: List[float], 
+                            price: float, trend_direction: str) -> str:
+        """
+        Скальпинг адаптированный под тренд.
+        В uptrend - ищем только LONG сигналы на откатах.
+        В downtrend - ищем только SHORT сигналы на отскоках.
+        """
+        if len(closes) < 30:
+            return "NEUTRAL"
+        
+        rsi_7 = self._calc_rsi(closes, 7)
+        rsi_14 = self._calc_rsi(closes, 14)
+        
+        ema_9 = self._calc_ema(closes, 9)
+        ema_21 = self._calc_ema(closes, 21)
+        
+        bb_upper, bb_middle, bb_lower = self._calc_bollinger(closes, 20, 2.0)
+        
+        if trend_direction == "LONG":
+            # В uptrend - ищем перепроданность для входа в лонг
+            signals = 0
+            if rsi_7 <= 40:  # RSI упал (не нужно супер перепроданность)
+                signals += 1
+            if rsi_14 <= 50:
+                signals += 1
+            if price <= bb_middle:  # Цена у середины или ниже
+                signals += 1
+            if ema_9 > ema_21:  # Тренд всё ещё бычий
+                signals += 1
+            if closes[-1] > closes[-2]:  # Отскок начался
+                signals += 1
+            
+            if signals >= 3:
+                return "LONG"
+                
+        elif trend_direction == "SHORT":
+            # В downtrend - ищем перекупленность для входа в шорт
+            signals = 0
+            if rsi_7 >= 60:  # RSI вырос
+                signals += 1
+            if rsi_14 >= 50:
+                signals += 1
+            if price >= bb_middle:
+                signals += 1
+            if ema_9 < ema_21:  # Тренд всё ещё медвежий
+                signals += 1
+            if closes[-1] < closes[-2]:  # Отбой начался
+                signals += 1
+            
+            if signals >= 3:
+                return "SHORT"
+        
+        return "NEUTRAL"
     
     def _scalping_strategy(self, closes: List[float], highs: List[float], 
                            lows: List[float], volumes: List[float], price: float) -> str:

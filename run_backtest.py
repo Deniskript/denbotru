@@ -66,7 +66,11 @@ async def run_backtest(
     use_real_modules: bool = True,
     use_brain_sl_tp: bool = True,
     download: bool = False,
-    verbose: bool = True
+    verbose: bool = True,
+    # Скальпинг параметры
+    scalping_mode: bool = False,
+    min_atr_percent: float = 0.1,
+    max_atr_percent: float = 2.0
 ):
     """
     Запустить бэктест с Decision Brain + ЖЁСТКИЕ ФИЛЬТРЫ
@@ -77,8 +81,8 @@ async def run_backtest(
         interval: Интервал свечей
         check_hours: Интервал проверки сигналов
         hold_hours: Максимальное время удержания
-        sl_percent: Stop Loss % (fallback)
-        tp_percent: Take Profit % (fallback)
+        sl_percent: Stop Loss % (по умолчанию 2.0% или 0.75% для скальпинга)
+        tp_percent: Take Profit % (по умолчанию 4.0% или 1.5% для скальпинга)
         min_score: Минимальный score для входа (по умолчанию 35)
         min_consensus: Минимум голосов стратегий (по умолчанию 3)
         min_confidence: Минимальная уверенность (по умолчанию 0.5)
@@ -89,6 +93,9 @@ async def run_backtest(
         use_brain_sl_tp: Использовать SL/TP от Brain
         download: Загрузить данные перед тестом
         verbose: Подробный вывод
+        scalping_mode: Режим скальпинга (процентные SL/TP)
+        min_atr_percent: Минимальная волатильность ATR%
+        max_atr_percent: Максимальная волатильность ATR%
     """
     loader = HistoricalDataLoader()
     reporter = BacktestReporter()
@@ -97,7 +104,7 @@ async def run_backtest(
     data_file = f"data/{symbol.upper()}_{year}_{interval}.json"
     
     if download or not Path(data_file).exists():
-        print(f"\n📥 Загрузка данных {symbol} за {year}...")
+        print(f"\n📥 Загрузка данных {symbol} за {year} ({interval})...")
         filepath = await loader.download_year(symbol, year, interval)
         if not filepath:
             print("❌ Ошибка загрузки данных")
@@ -111,6 +118,10 @@ async def run_backtest(
     if data:
         print(f"   Свечей: {data['total_candles']}")
         print(f"   Период: {data['start_date'][:10]} → {data['end_date'][:10]}")
+    
+    # Режим скальпинга
+    mode_str = "SCALPING" if scalping_mode else "SWING"
+    print(f"   Режим: {mode_str}")
     
     # Создаём бэктестер с Decision Brain + ЖЁСТКИЕ ФИЛЬТРЫ
     backtester = Backtester(
@@ -127,7 +138,11 @@ async def run_backtest(
         sl_atr=sl_atr,
         tp_atr=tp_atr,
         use_brain_sl_tp=use_brain_sl_tp,
-        use_real_modules=use_real_modules
+        use_real_modules=use_real_modules,
+        # Скальпинг параметры
+        scalping_mode=scalping_mode,
+        min_atr_percent=min_atr_percent,
+        max_atr_percent=max_atr_percent
     )
     
     # Запускаем бэктест
@@ -328,6 +343,27 @@ def main():
         help="Тест на BTC, ETH, SOL одновременно"
     )
     
+    # Скальпинг параметры
+    parser.add_argument(
+        "--scalping",
+        action="store_true",
+        help="Режим скальпинга (5m данные, SL 0.75%, TP 1.5%)"
+    )
+    
+    parser.add_argument(
+        "--min-atr",
+        type=float,
+        default=0.1,
+        help="Минимальная волатильность ATR%% (по умолчанию: 0.1)"
+    )
+    
+    parser.add_argument(
+        "--max-atr",
+        type=float,
+        default=2.0,
+        help="Максимальная волатильность ATR%% (по умолчанию: 2.0)"
+    )
+    
     # Brain параметры
     parser.add_argument(
         "--no-real-modules",
@@ -395,6 +431,22 @@ def main():
     """)
     
     # Параметры для бэктеста
+    # Скальпинг режим - устанавливаем дефолты
+    if args.scalping:
+        # Если не переопределены пользователем
+        if args.interval == "1h":
+            args.interval = "5m"
+        if args.sl == 2.0:
+            args.sl = 0.75
+        if args.tp == 4.0:
+            args.tp = 1.5
+        if args.cooldown == 4:
+            args.cooldown = 3  # 15 минут на 5m (больше сделок!)
+        if args.check_hours == 4:
+            args.check_hours = 1  # Проверка каждый час
+        if args.hold_hours == 24:
+            args.hold_hours = 5  # Максимум 5 часов
+    
     kwargs = {
         "interval": args.interval,
         "check_hours": args.check_hours,
@@ -410,7 +462,11 @@ def main():
         "use_real_modules": not args.no_real_modules,
         "use_brain_sl_tp": not args.no_brain_sl_tp,
         "download": args.download,
-        "verbose": not args.quiet
+        "verbose": not args.quiet,
+        # Скальпинг параметры
+        "scalping_mode": args.scalping,
+        "min_atr_percent": args.min_atr,
+        "max_atr_percent": args.max_atr
     }
     
     # Запуск

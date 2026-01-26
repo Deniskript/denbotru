@@ -316,7 +316,11 @@ class Backtester:
         sl_atr: float = 2.0,
         tp_atr: float = 4.0,
         use_brain_sl_tp: bool = True,
-        use_real_modules: bool = True
+        use_real_modules: bool = True,
+        # Скальпинг параметры
+        scalping_mode: bool = False,
+        min_atr_percent: float = 0.1,
+        max_atr_percent: float = 2.0
     ):
         """
         Args:
@@ -326,8 +330,8 @@ class Backtester:
             end_date: Конец периода тестирования
             check_interval_hours: Интервал проверки (каждые N часов)
             max_hold_hours: Максимальное время удержания позиции
-            sl_percent: Stop Loss в процентах (fallback)
-            tp_percent: Take Profit в процентах (fallback)
+            sl_percent: Stop Loss в процентах (по умолчанию 2.0%)
+            tp_percent: Take Profit в процентах (по умолчанию 4.0%)
             min_score: Минимальный score для открытия сделки (по умолчанию 35)
             min_consensus_votes: Минимум голосов стратегий (по умолчанию 3)
             min_confidence: Минимальная уверенность (по умолчанию 0.5)
@@ -336,6 +340,9 @@ class Backtester:
             tp_atr: Множитель ATR для Take Profit (по умолчанию 4.0)
             use_brain_sl_tp: Использовать SL/TP от Brain
             use_real_modules: Использовать реальные модули бота
+            scalping_mode: Режим скальпинга (процентные SL/TP)
+            min_atr_percent: Минимальная волатильность для входа (%)
+            max_atr_percent: Максимальная волатильность для входа (%)
         """
         self.symbol = symbol.upper()
         self.data_file = data_file
@@ -353,6 +360,9 @@ class Backtester:
         self.tp_atr = tp_atr
         self.use_brain_sl_tp = use_brain_sl_tp
         self.use_real_modules = use_real_modules
+        self.scalping_mode = scalping_mode
+        self.min_atr_percent = min_atr_percent
+        self.max_atr_percent = max_atr_percent
         
         # Инициализируем симулятор
         self.simulator = MarketSimulator(symbol, data_file)
@@ -376,18 +386,25 @@ class Backtester:
             cooldown_candles=cooldown_candles,
             sl_atr_multiplier=sl_atr,
             tp_atr_multiplier=tp_atr,
-            use_real_modules=use_real_modules
+            use_real_modules=use_real_modules,
+            # Скальпинг параметры
+            scalping_mode=scalping_mode,
+            sl_percent=sl_percent,
+            tp_percent=tp_percent,
+            min_atr_percent=min_atr_percent,
+            max_atr_percent=max_atr_percent
         )
         
         # Результаты
         self.results: Optional[BacktestResults] = None
         self._trade_counter = 0
         
+        mode_str = "SCALPING" if scalping_mode else "SWING"
         logger.info(
-            f"Backtester initialized: {symbol} | "
+            f"Backtester initialized: {symbol} | {mode_str} | "
             f"{self.start_date.date()} → {self.end_date.date()} | "
             f"min_score={min_score}, min_consensus={min_consensus_votes}, "
-            f"cooldown={cooldown_candles}, use_real={use_real_modules}"
+            f"cooldown={cooldown_candles}"
         )
     
     async def _analyze(self, current_time: datetime) -> Optional[BrainSignal]:
