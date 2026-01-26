@@ -2,10 +2,13 @@
 """
 Backtest Runner - запуск бэктестинга для Crypto AI Trader Bot
 
+С использованием Decision Brain для реального анализа стратегий
+
 Использование:
     python run_backtest.py --symbol BTC --year 2024 --download
     python run_backtest.py --symbol ETH --year 2023 --interval 1h
     python run_backtest.py --symbol BTC --year 2024 --check-hours 2 --hold-hours 12
+    python run_backtest.py --symbol BTC --year 2024 --no-real-modules  # Использовать fallback
 """
 
 import asyncio
@@ -55,11 +58,14 @@ async def run_backtest(
     sl_percent: float = 2.0,
     tp_percent: float = 4.0,
     min_score: int = 25,
+    min_consensus: int = 2,
+    use_real_modules: bool = True,
+    use_brain_sl_tp: bool = True,
     download: bool = False,
     verbose: bool = True
 ):
     """
-    Запустить бэктест
+    Запустить бэктест с Decision Brain
     
     Args:
         symbol: Символ (BTC, ETH, etc.)
@@ -67,9 +73,12 @@ async def run_backtest(
         interval: Интервал свечей
         check_hours: Интервал проверки сигналов
         hold_hours: Максимальное время удержания
-        sl_percent: Stop Loss %
-        tp_percent: Take Profit %
+        sl_percent: Stop Loss % (fallback)
+        tp_percent: Take Profit % (fallback)
         min_score: Минимальный score для входа
+        min_consensus: Минимум голосов стратегий
+        use_real_modules: Использовать реальные модули бота
+        use_brain_sl_tp: Использовать SL/TP от Brain
         download: Загрузить данные перед тестом
         verbose: Подробный вывод
     """
@@ -95,7 +104,7 @@ async def run_backtest(
         print(f"   Свечей: {data['total_candles']}")
         print(f"   Период: {data['start_date'][:10]} → {data['end_date'][:10]}")
     
-    # Создаём бэктестер
+    # Создаём бэктестер с Decision Brain
     backtester = Backtester(
         symbol=symbol,
         data_file=data_file,
@@ -103,13 +112,16 @@ async def run_backtest(
         max_hold_hours=hold_hours,
         sl_percent=sl_percent,
         tp_percent=tp_percent,
-        min_score=min_score
+        min_score=min_score,
+        min_consensus_votes=min_consensus,
+        use_brain_sl_tp=use_brain_sl_tp,
+        use_real_modules=use_real_modules
     )
     
     # Запускаем бэктест
     results = await backtester.run(verbose=verbose)
     
-    # Выводим результаты
+    # Выводим полные результаты (включая стратегии и режимы)
     reporter.print_results(results)
     
     # Сохраняем отчёты
@@ -140,9 +152,9 @@ async def run_multi_symbol(
     results = []
     
     for symbol in symbols:
-        print(f"\n{'='*60}")
+        print(f"\n{'='*70}")
         print(f"🔄 Запуск бэктеста: {symbol}")
-        print('='*60)
+        print('='*70)
         
         result = await run_backtest(symbol, year, **kwargs)
         if result:
@@ -160,7 +172,7 @@ async def run_multi_symbol(
 
 def main():
     parser = argparse.ArgumentParser(
-        description="🔬 Crypto AI Trader - Backtest System",
+        description="🔬 Crypto AI Trader - Backtest System with Decision Brain",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Примеры:
@@ -168,6 +180,7 @@ def main():
   python run_backtest.py --symbol ETH --year 2023 --interval 1h
   python run_backtest.py --symbol BTC --year 2024 --check-hours 2 --hold-hours 12
   python run_backtest.py --symbols BTC,ETH,SOL --year 2024
+  python run_backtest.py --symbol BTC --year 2024 --no-real-modules  # Fallback анализ
         """
     )
     
@@ -219,14 +232,14 @@ def main():
         "--sl",
         type=float,
         default=2.0,
-        help="Stop Loss в процентах (по умолчанию: 2.0)"
+        help="Stop Loss в процентах - fallback (по умолчанию: 2.0)"
     )
     
     parser.add_argument(
         "--tp",
         type=float,
         default=4.0,
-        help="Take Profit в процентах (по умолчанию: 4.0)"
+        help="Take Profit в процентах - fallback (по умолчанию: 4.0)"
     )
     
     parser.add_argument(
@@ -234,6 +247,26 @@ def main():
         type=int,
         default=25,
         help="Минимальный score для входа (по умолчанию: 25)"
+    )
+    
+    parser.add_argument(
+        "--min-consensus",
+        type=int,
+        default=2,
+        help="Минимум голосов стратегий для консенсуса (по умолчанию: 2)"
+    )
+    
+    # Brain параметры
+    parser.add_argument(
+        "--no-real-modules",
+        action="store_true",
+        help="Не использовать реальные модули бота (fallback анализ)"
+    )
+    
+    parser.add_argument(
+        "--no-brain-sl-tp",
+        action="store_true",
+        help="Не использовать SL/TP от Brain (использовать --sl/--tp)"
     )
     
     # Флаги
@@ -255,7 +288,18 @@ def main():
         help="Показать доступные файлы данных"
     )
     
+    parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Включить debug логирование"
+    )
+    
     args = parser.parse_args()
+    
+    # Debug mode
+    if args.debug:
+        logging.getLogger().setLevel(logging.DEBUG)
+        logging.getLogger("app.backtesting").setLevel(logging.DEBUG)
     
     # Показать доступные данные
     if args.list_data:
@@ -273,9 +317,9 @@ def main():
         return
     
     print("""
-╔═══════════════════════════════════════════════════════════╗
-║     🔬 CRYPTO AI TRADER - BACKTEST SYSTEM                 ║
-╚═══════════════════════════════════════════════════════════╝
+╔═══════════════════════════════════════════════════════════════════════╗
+║     🔬 CRYPTO AI TRADER - BACKTEST SYSTEM with Decision Brain        ║
+╚═══════════════════════════════════════════════════════════════════════╝
     """)
     
     # Параметры для бэктеста
@@ -286,6 +330,9 @@ def main():
         "sl_percent": args.sl,
         "tp_percent": args.tp,
         "min_score": args.min_score,
+        "min_consensus": args.min_consensus,
+        "use_real_modules": not args.no_real_modules,
+        "use_brain_sl_tp": not args.no_brain_sl_tp,
         "download": args.download,
         "verbose": not args.quiet
     }

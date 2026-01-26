@@ -1,0 +1,894 @@
+"""
+Brain Adapter - адаптер для подключения Decision Brain к историческим данным
+
+Импортирует РЕАЛЬНЫЙ код бота, но подставляет исторические данные.
+НЕ ИЗМЕНЯЕТ существующий код бота!
+"""
+
+import asyncio
+import logging
+from datetime import datetime
+from typing import Dict, List, Optional, Any, Tuple
+from dataclasses import dataclass, field
+from enum import Enum
+
+from .data_mocker import HistoricalDataProvider, MockedModuleData, BacktestDataProvider
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class BrainSignal:
+    """Сигнал от полноценного мозга бота"""
+    direction: str          # LONG / SHORT / NEUTRAL
+    score: float            # -100 to +100
+    confidence: float       # 0 to 1
+    entry_price: float
+    stop_loss: float
+    take_profit: float
+    
+    # Детали для анализа
+    market_regime: str = ""
+    consensus_type: str = ""
+    strategies_voted: Dict[str, str] = field(default_factory=dict)
+    technical_score: float = 0.0
+    reasons: List[str] = field(default_factory=list)
+    
+    # Расширенные данные
+    indicators: Dict[str, float] = field(default_factory=dict)
+    
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "direction": self.direction,
+            "score": self.score,
+            "confidence": self.confidence,
+            "entry_price": self.entry_price,
+            "stop_loss": self.stop_loss,
+            "take_profit": self.take_profit,
+            "market_regime": self.market_regime,
+            "consensus_type": self.consensus_type,
+            "strategies_voted": self.strategies_voted,
+            "technical_score": self.technical_score,
+            "reasons": self.reasons,
+            "indicators": self.indicators
+        }
+
+
+class BrainAdapter:
+    """
+    Адаптер для запуска реальной логики бота на исторических данных.
+    
+    Использует:
+    - TechnicalModule для технического анализа
+    - MarketRegimeDetector для определения режима рынка
+    - ConsensusEngine для голосования стратегий
+    - 5 торговых стратегий
+    """
+    
+    def __init__(
+        self, 
+        data_provider: HistoricalDataProvider,
+        symbol: str,
+        min_score: int = 25,
+        min_consensus_votes: int = 2,
+        use_real_modules: bool = True
+    ):
+        """
+        Args:
+            data_provider: Провайдер исторических данных
+            symbol: Символ для торговли
+            min_score: Минимальный score для сигнала
+            min_consensus_votes: Минимум голосов для консенсуса
+            use_real_modules: Использовать реальные модули или fallback
+        """
+        self.data_provider = data_provider
+        self.symbol = symbol.upper()
+        self.min_score = min_score
+        self.min_consensus_votes = min_consensus_votes
+        self.use_real_modules = use_real_modules
+        
+        # Инициализируем компоненты
+        self._technical_module = None
+        self._regime_detector = None
+        self._consensus_engine = None
+        self._strategies = None
+        
+        # Мокнутые данные
+        self._mocked_data = MockedModuleData()
+        
+        # Статистика
+        self.stats = {
+            "total_analyses": 0,
+            "signals_generated": 0,
+            "module_errors": 0,
+            "fallback_used": 0
+        }
+        
+        logger.info(f"BrainAdapter initialized for {symbol}, use_real_modules={use_real_modules}")
+    
+    async def _init_modules(self):
+        """Ленивая инициализация модулей"""
+        if self._technical_module is not None:
+            return
+        
+        if self.use_real_modules:
+            try:
+                # Импортируем РЕАЛЬНЫЕ модули бота
+                from app.modules.technical import TechnicalModule
+                from app.brain.market_regime import MarketRegimeDetector
+                from app.brain.consensus_engine import ConsensusEngine
+                
+                # Технический модуль с нашим провайдером данных
+                self._technical_module = TechnicalModule(data_provider=self.data_provider)
+                self._regime_detector = MarketRegimeDetector()
+                self._consensus_engine = ConsensusEngine()
+                
+                logger.info("✅ Real modules loaded successfully")
+                
+            except ImportError as e:
+                logger.warning(f"⚠️ Could not import real modules: {e}. Using fallback.")
+                self.use_real_modules = False
+        
+        if not self.use_real_modules:
+            self._technical_module = None
+            self._regime_detector = None
+            self._consensus_engine = None
+    
+    async def _init_strategies(self):
+        """Ленивая инициализация стратегий"""
+        if self._strategies is not None:
+            return
+        
+        if self.use_real_modules:
+            try:
+                from app.trading.strategies.scalping import ScalpingStrategy
+                from app.trading.strategies.swing import SwingStrategy
+                from app.trading.strategies.hold import HoldStrategy
+                from app.trading.strategies.smart_money import SmartMoneyStrategy
+                from app.trading.strategies.divergence import DivergenceStrategy
+                
+                self._strategies = [
+                    ScalpingStrategy(),
+                    SwingStrategy(),
+                    HoldStrategy(),
+                    SmartMoneyStrategy(),
+                    DivergenceStrategy()
+                ]
+                
+                logger.info(f"✅ {len(self._strategies)} strategies loaded")
+                
+            except ImportError as e:
+                logger.warning(f"⚠️ Could not import strategies: {e}")
+                self._strategies = []
+        else:
+            self._strategies = []
+    
+    async def analyze(self, timestamp: Optional[datetime] = None) -> Optional[BrainSignal]:
+        """
+        Полный анализ как в реальном боте.
+        Использует все модули и стратегии.
+        
+        Args:
+            timestamp: Временная метка для логирования
+            
+        Returns:
+            BrainSignal или None если нет сигнала
+        """
+        self.stats["total_analyses"] += 1
+        reasons = []
+        
+        await self._init_modules()
+        await self._init_strategies()
+        
+        # 1. Получаем исторические данные
+        ohlcv = self.data_provider.get_ohlcv(self.symbol, self.data_provider.interval, limit=200)
+        
+        if not ohlcv["closes"] or len(ohlcv["closes"]) < 50:
+            reasons.append("Not enough data")
+            return None
+        
+        current_price = ohlcv["closes"][-1]
+        
+        # 2. Технический анализ
+        tech_result = await self._run_technical_analysis(ohlcv)
+        technical_score = tech_result.get("score", 0)
+        tech_data = tech_result.get("data", {})
+        
+        reasons.append(f"Tech score: {technical_score:.0f}")
+        
+        # 3. Определяем режим рынка
+        market_regime = await self._detect_market_regime(tech_result)
+        reasons.append(f"Regime: {market_regime}")
+        
+        # 4. Голосование стратегий
+        strategy_votes, consensus_type, consensus_direction = await self._collect_strategy_votes(
+            ohlcv, current_price, tech_result, market_regime
+        )
+        
+        reasons.append(f"Consensus: {consensus_type}")
+        
+        vote_summary = {k: v for k, v in strategy_votes.items() if v != "NEUTRAL"}
+        if vote_summary:
+            reasons.append(f"Votes: {vote_summary}")
+        
+        # 5. Определяем финальное направление
+        final_direction = await self._determine_direction(
+            technical_score, consensus_direction, strategy_votes
+        )
+        
+        if final_direction == "NEUTRAL":
+            return None
+        
+        # 6. Проверяем пороги
+        if abs(technical_score) < self.min_score:
+            reasons.append(f"Score {abs(technical_score):.0f} < min {self.min_score}")
+            return None
+        
+        long_votes = sum(1 for v in strategy_votes.values() if v == "LONG")
+        short_votes = sum(1 for v in strategy_votes.values() if v == "SHORT")
+        direction_votes = long_votes if final_direction == "LONG" else short_votes
+        
+        if direction_votes < self.min_consensus_votes and self._strategies:
+            reasons.append(f"Votes {direction_votes} < min {self.min_consensus_votes}")
+            return None
+        
+        # 7. Рассчитываем SL/TP
+        atr = self._calc_atr(ohlcv["highs"], ohlcv["lows"], ohlcv["closes"])
+        entry_price, stop_loss, take_profit = self._calculate_levels(
+            current_price, final_direction, atr, tech_data
+        )
+        
+        # 8. Рассчитываем confidence
+        confidence = self._calculate_confidence(
+            technical_score, direction_votes, len(self._strategies) if self._strategies else 5
+        )
+        
+        self.stats["signals_generated"] += 1
+        
+        return BrainSignal(
+            direction=final_direction,
+            score=technical_score,
+            confidence=confidence,
+            entry_price=entry_price,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+            market_regime=market_regime,
+            consensus_type=consensus_type,
+            strategies_voted=strategy_votes,
+            technical_score=technical_score,
+            reasons=reasons,
+            indicators={
+                "rsi": tech_data.get("rsi_14", tech_data.get("rsi", 50)),
+                "ema_21": tech_data.get("ema_21", tech_data.get("ema_short", current_price)),
+                "ema_50": tech_data.get("ema_50", tech_data.get("ema_medium", current_price)),
+                "atr": atr
+            }
+        )
+    
+    async def _run_technical_analysis(self, ohlcv: Dict) -> Dict[str, Any]:
+        """
+        Запустить технический анализ
+        
+        Args:
+            ohlcv: OHLCV данные
+            
+        Returns:
+            Dict с результатами анализа
+        """
+        if self._technical_module is not None:
+            try:
+                # Пробуем использовать реальный TechnicalModule
+                result = await self._technical_module.deep_analyze(self.symbol, trading_mode="SWING")
+                
+                # Конвертируем в стандартный формат
+                if result and isinstance(result, dict):
+                    return {
+                        "score": result.get("score", 0),
+                        "confidence": result.get("confidence", 0.5),
+                        "signal_type": result.get("signal_type", "neutral"),
+                        "data": result.get("data", {})
+                    }
+                    
+            except Exception as e:
+                self.stats["module_errors"] += 1
+                logger.debug(f"TechnicalModule error: {e}")
+        
+        # Fallback анализ
+        self.stats["fallback_used"] += 1
+        return self._fallback_technical(ohlcv)
+    
+    def _fallback_technical(self, ohlcv: Dict) -> Dict[str, Any]:
+        """
+        Fallback технический анализ если реальный модуль недоступен
+        
+        Args:
+            ohlcv: OHLCV данные
+            
+        Returns:
+            Dict с базовым техническим анализом
+        """
+        closes = ohlcv["closes"]
+        highs = ohlcv["highs"]
+        lows = ohlcv["lows"]
+        volumes = ohlcv["volumes"]
+        
+        if len(closes) < 50:
+            return {"score": 0, "confidence": 0.3, "data": {}}
+        
+        current_price = closes[-1]
+        
+        # RSI
+        rsi = self._calc_rsi(closes, 14)
+        
+        # EMAs
+        ema_9 = self._calc_ema(closes, 9)
+        ema_21 = self._calc_ema(closes, 21)
+        ema_50 = self._calc_ema(closes, 50)
+        ema_200 = self._calc_ema(closes, 200) if len(closes) >= 200 else ema_50
+        
+        # MACD
+        macd_line, macd_signal, macd_hist = self._calc_macd(closes)
+        
+        # ATR
+        atr = self._calc_atr(highs, lows, closes)
+        atr_percent = (atr / current_price) * 100 if current_price else 0
+        
+        # ADX (упрощённый)
+        adx = self._calc_adx(highs, lows, closes)
+        
+        # Bollinger Bands
+        bb_upper, bb_middle, bb_lower = self._calc_bollinger(closes)
+        
+        # Swing High/Low
+        swing_high, swing_low = self._find_swing_points(highs, lows)
+        
+        # Рассчитываем score
+        score = 0
+        
+        # RSI
+        if rsi < 25:
+            score += 30
+        elif rsi < 35:
+            score += 20
+        elif rsi < 45:
+            score += 10
+        elif rsi > 75:
+            score -= 30
+        elif rsi > 65:
+            score -= 20
+        elif rsi > 55:
+            score -= 10
+        
+        # EMA тренд
+        if ema_9 > ema_21 > ema_50:
+            score += 25
+        elif ema_9 > ema_21:
+            score += 15
+        elif ema_9 < ema_21 < ema_50:
+            score -= 25
+        elif ema_9 < ema_21:
+            score -= 15
+        
+        # Цена относительно EMAs
+        if current_price > ema_21:
+            score += 10
+        else:
+            score -= 10
+        
+        if current_price > ema_200:
+            score += 5
+        else:
+            score -= 5
+        
+        # MACD
+        if macd_hist > 0:
+            score += 10 if macd_line > macd_signal else 5
+        else:
+            score -= 10 if macd_line < macd_signal else 5
+        
+        # Bollinger
+        if current_price < bb_lower:
+            score += 15  # Перепроданность
+        elif current_price > bb_upper:
+            score -= 15  # Перекупленность
+        
+        # Momentum
+        if len(closes) > 10:
+            momentum = (current_price - closes[-10]) / closes[-10] * 100
+            if momentum > 3:
+                score += 10
+            elif momentum < -3:
+                score -= 10
+        
+        # Volume
+        if len(volumes) > 20:
+            avg_volume = sum(volumes[-20:]) / 20
+            current_volume = volumes[-1]
+            volume_ratio = current_volume / avg_volume if avg_volume > 0 else 1
+            
+            if volume_ratio > 1.5 and score > 0:
+                score = int(score * 1.1)  # Усиливаем бычий сигнал
+            elif volume_ratio > 1.5 and score < 0:
+                score = int(score * 1.1)  # Усиливаем медвежий сигнал
+        
+        # Ограничиваем score
+        score = max(-100, min(100, score))
+        
+        # Confidence
+        confidence = 0.5
+        if rsi < 20 or rsi > 80:
+            confidence = 0.75
+        elif rsi < 30 or rsi > 70:
+            confidence = 0.65
+        elif abs(score) > 60:
+            confidence = 0.7
+        
+        signal_type = "bullish" if score > 0 else "bearish" if score < 0 else "neutral"
+        
+        return {
+            "score": score,
+            "confidence": confidence,
+            "signal_type": signal_type,
+            "data": {
+                "current_price": current_price,
+                "price": current_price,
+                "rsi_14": rsi,
+                "rsi": rsi,
+                "ema_9": ema_9,
+                "ema_21": ema_21,
+                "ema_short": ema_21,
+                "ema_50": ema_50,
+                "ema_medium": ema_50,
+                "ema_200": ema_200,
+                "ema_long": ema_200,
+                "macd_line": macd_line,
+                "macd_signal": macd_signal,
+                "macd_histogram": macd_hist,
+                "atr": atr,
+                "atr_percent": atr_percent,
+                "adx": adx,
+                "bb_upper": bb_upper,
+                "bb_middle": bb_middle,
+                "bb_lower": bb_lower,
+                "swing_high": swing_high,
+                "swing_low": swing_low,
+                "trend": "bullish" if score > 20 else "bearish" if score < -20 else "neutral",
+                "score": score
+            }
+        }
+    
+    async def _detect_market_regime(self, tech_result: Dict) -> str:
+        """
+        Определить режим рынка
+        
+        Args:
+            tech_result: Результат технического анализа
+            
+        Returns:
+            Строка с названием режима
+        """
+        if self._regime_detector is not None:
+            try:
+                regime = await self._regime_detector.detect(self.symbol, tech_result)
+                if regime and hasattr(regime, 'primary_regime'):
+                    regime_value = regime.primary_regime
+                    if hasattr(regime_value, 'value'):
+                        return regime_value.value
+                    return str(regime_value)
+            except Exception as e:
+                logger.debug(f"MarketRegimeDetector error: {e}")
+        
+        # Fallback определение режима
+        tech_data = tech_result.get("data", {})
+        score = tech_result.get("score", 0)
+        adx = tech_data.get("adx", 25)
+        atr_percent = tech_data.get("atr_percent", 2)
+        
+        if adx > 40:
+            if score > 30:
+                return "strong_uptrend"
+            elif score < -30:
+                return "strong_downtrend"
+        elif adx > 25:
+            if score > 15:
+                return "uptrend"
+            elif score < -15:
+                return "downtrend"
+        
+        if atr_percent > 4:
+            return "high_volatility"
+        elif atr_percent < 1:
+            return "low_volatility"
+        
+        if adx < 20:
+            return "ranging"
+        
+        return "uncertain"
+    
+    async def _collect_strategy_votes(
+        self, 
+        ohlcv: Dict, 
+        current_price: float,
+        tech_result: Dict,
+        market_regime: str
+    ) -> Tuple[Dict[str, str], str, str]:
+        """
+        Собрать голоса от стратегий
+        
+        Args:
+            ohlcv: OHLCV данные
+            current_price: Текущая цена
+            tech_result: Результат технического анализа
+            market_regime: Режим рынка
+            
+        Returns:
+            Tuple[strategy_votes, consensus_type, consensus_direction]
+        """
+        strategy_votes = {}
+        
+        if self._strategies:
+            # Подготавливаем данные для стратегий
+            market_data = self.data_provider.get_market_data(self.symbol)
+            news_data = self._mocked_data.get_neutral_news()
+            whale_data = self._mocked_data.get_neutral_whale()
+            macro_data = self._mocked_data.get_neutral_macro()
+            
+            for strategy in self._strategies:
+                try:
+                    signal = await strategy.analyze(
+                        symbol=self.symbol,
+                        market_data=market_data,
+                        technical_data=tech_result,
+                        news_data=news_data,
+                        whale_data=whale_data,
+                        macro_data=macro_data
+                    )
+                    
+                    if signal is not None:
+                        direction = signal.direction
+                        if hasattr(direction, 'value'):
+                            direction = direction.value
+                        strategy_votes[strategy.name] = str(direction)
+                    else:
+                        strategy_votes[strategy.name] = "NEUTRAL"
+                        
+                except Exception as e:
+                    logger.debug(f"Strategy {strategy.name} error: {e}")
+                    strategy_votes[strategy.name] = "NEUTRAL"
+        
+        # Если нет стратегий - используем fallback
+        if not strategy_votes:
+            strategy_votes = self._fallback_strategy_votes(tech_result)
+        
+        # Определяем консенсус
+        long_votes = sum(1 for v in strategy_votes.values() if v == "LONG")
+        short_votes = sum(1 for v in strategy_votes.values() if v == "SHORT")
+        total_votes = len(strategy_votes)
+        
+        if long_votes >= 4:
+            consensus_type = "strong_consensus"
+            consensus_direction = "LONG"
+        elif short_votes >= 4:
+            consensus_type = "strong_consensus"
+            consensus_direction = "SHORT"
+        elif long_votes >= 3 and short_votes <= 1:
+            consensus_type = "moderate_consensus"
+            consensus_direction = "LONG"
+        elif short_votes >= 3 and long_votes <= 1:
+            consensus_type = "moderate_consensus"
+            consensus_direction = "SHORT"
+        elif long_votes >= 2 and short_votes >= 2:
+            consensus_type = "conflict"
+            consensus_direction = "NEUTRAL"
+        elif long_votes > short_votes:
+            consensus_type = "weak_consensus"
+            consensus_direction = "LONG"
+        elif short_votes > long_votes:
+            consensus_type = "weak_consensus"
+            consensus_direction = "SHORT"
+        else:
+            consensus_type = "no_signal"
+            consensus_direction = "NEUTRAL"
+        
+        return strategy_votes, consensus_type, consensus_direction
+    
+    def _fallback_strategy_votes(self, tech_result: Dict) -> Dict[str, str]:
+        """
+        Fallback голосование на основе технических данных
+        
+        Args:
+            tech_result: Результат технического анализа
+            
+        Returns:
+            Dict с голосами
+        """
+        score = tech_result.get("score", 0)
+        tech_data = tech_result.get("data", {})
+        
+        rsi = tech_data.get("rsi_14", tech_data.get("rsi", 50))
+        ema_21 = tech_data.get("ema_21", tech_data.get("ema_short", 0))
+        ema_50 = tech_data.get("ema_50", tech_data.get("ema_medium", 0))
+        macd_hist = tech_data.get("macd_histogram", 0)
+        
+        votes = {}
+        
+        # ScalpingStrategy - RSI based
+        if rsi < 30:
+            votes["ScalpingStrategy"] = "LONG"
+        elif rsi > 70:
+            votes["ScalpingStrategy"] = "SHORT"
+        else:
+            votes["ScalpingStrategy"] = "NEUTRAL"
+        
+        # SwingStrategy - EMA trend
+        if ema_21 > ema_50 and score > 20:
+            votes["SwingStrategy"] = "LONG"
+        elif ema_21 < ema_50 and score < -20:
+            votes["SwingStrategy"] = "SHORT"
+        else:
+            votes["SwingStrategy"] = "NEUTRAL"
+        
+        # DivergenceStrategy - MACD + RSI
+        if macd_hist > 0 and rsi < 50:
+            votes["DivergenceStrategy"] = "LONG"
+        elif macd_hist < 0 and rsi > 50:
+            votes["DivergenceStrategy"] = "SHORT"
+        else:
+            votes["DivergenceStrategy"] = "NEUTRAL"
+        
+        # SmartMoneyStrategy - structure
+        if score > 40:
+            votes["SmartMoneyStrategy"] = "LONG"
+        elif score < -40:
+            votes["SmartMoneyStrategy"] = "SHORT"
+        else:
+            votes["SmartMoneyStrategy"] = "NEUTRAL"
+        
+        # HoldStrategy - strong trend only
+        if score > 50:
+            votes["HoldStrategy"] = "LONG"
+        elif score < -50:
+            votes["HoldStrategy"] = "SHORT"
+        else:
+            votes["HoldStrategy"] = "NEUTRAL"
+        
+        return votes
+    
+    async def _determine_direction(
+        self, 
+        technical_score: float,
+        consensus_direction: str,
+        strategy_votes: Dict[str, str]
+    ) -> str:
+        """
+        Определить финальное направление
+        
+        Args:
+            technical_score: Технический score
+            consensus_direction: Направление по консенсусу
+            strategy_votes: Голоса стратегий
+            
+        Returns:
+            LONG / SHORT / NEUTRAL
+        """
+        # Технический score направление
+        tech_direction = "LONG" if technical_score > 0 else "SHORT" if technical_score < 0 else "NEUTRAL"
+        
+        # Если консенсус есть и совпадает с техническим - отлично
+        if consensus_direction != "NEUTRAL" and consensus_direction == tech_direction:
+            return consensus_direction
+        
+        # Если сильный технический сигнал
+        if abs(technical_score) >= 50:
+            return tech_direction
+        
+        # Если есть консенсус
+        if consensus_direction != "NEUTRAL":
+            return consensus_direction
+        
+        # Слабый сигнал
+        if abs(technical_score) >= self.min_score:
+            return tech_direction
+        
+        return "NEUTRAL"
+    
+    def _calculate_levels(
+        self, 
+        current_price: float, 
+        direction: str, 
+        atr: float,
+        tech_data: Dict
+    ) -> Tuple[float, float, float]:
+        """
+        Рассчитать Entry, SL, TP уровни
+        
+        Args:
+            current_price: Текущая цена
+            direction: Направление
+            atr: ATR
+            tech_data: Технические данные
+            
+        Returns:
+            Tuple[entry, stop_loss, take_profit]
+        """
+        entry_price = current_price
+        
+        # Используем support/resistance если есть
+        support = tech_data.get("swing_low", current_price - atr * 1.5)
+        resistance = tech_data.get("swing_high", current_price + atr * 1.5)
+        
+        if direction == "LONG":
+            stop_loss = max(support, current_price - atr * 1.5)
+            take_profit = min(resistance, current_price + atr * 3.0)
+        else:
+            stop_loss = min(resistance, current_price + atr * 1.5)
+            take_profit = max(support, current_price - atr * 3.0)
+        
+        return entry_price, stop_loss, take_profit
+    
+    def _calculate_confidence(
+        self, 
+        technical_score: float, 
+        direction_votes: int,
+        total_strategies: int
+    ) -> float:
+        """
+        Рассчитать уверенность в сигнале
+        
+        Args:
+            technical_score: Технический score
+            direction_votes: Количество голосов в направлении
+            total_strategies: Всего стратегий
+            
+        Returns:
+            Confidence от 0 до 1
+        """
+        # Базовая уверенность от score
+        score_confidence = min(abs(technical_score) / 100, 1.0)
+        
+        # Уверенность от голосования
+        vote_confidence = direction_votes / total_strategies if total_strategies > 0 else 0.5
+        
+        # Комбинируем
+        confidence = (score_confidence * 0.6) + (vote_confidence * 0.4)
+        
+        return min(max(confidence, 0.3), 0.95)
+    
+    # ===== Вспомогательные функции расчёта индикаторов =====
+    
+    def _calc_rsi(self, closes: List[float], period: int = 14) -> float:
+        """Рассчитать RSI"""
+        if len(closes) < period + 1:
+            return 50.0
+        
+        deltas = [closes[i] - closes[i-1] for i in range(1, len(closes))]
+        gains = [d if d > 0 else 0 for d in deltas[-period:]]
+        losses = [-d if d < 0 else 0 for d in deltas[-period:]]
+        
+        avg_gain = sum(gains) / period
+        avg_loss = sum(losses) / period
+        
+        if avg_loss == 0:
+            return 100.0
+        
+        rs = avg_gain / avg_loss
+        return 100 - (100 / (1 + rs))
+    
+    def _calc_ema(self, closes: List[float], period: int) -> float:
+        """Рассчитать EMA"""
+        if len(closes) < period:
+            return closes[-1] if closes else 0
+        
+        multiplier = 2 / (period + 1)
+        ema = sum(closes[:period]) / period
+        
+        for price in closes[period:]:
+            ema = (price - ema) * multiplier + ema
+        
+        return ema
+    
+    def _calc_macd(self, closes: List[float]) -> Tuple[float, float, float]:
+        """Рассчитать MACD"""
+        if len(closes) < 26:
+            return 0, 0, 0
+        
+        ema_12 = self._calc_ema(closes, 12)
+        ema_26 = self._calc_ema(closes, 26)
+        macd_line = ema_12 - ema_26
+        
+        # Signal line (EMA 9 от MACD line - упрощение)
+        macd_signal = macd_line * 0.9
+        macd_hist = macd_line - macd_signal
+        
+        return macd_line, macd_signal, macd_hist
+    
+    def _calc_atr(self, highs: List[float], lows: List[float], closes: List[float], period: int = 14) -> float:
+        """Рассчитать ATR"""
+        if len(closes) < period + 1:
+            return highs[-1] - lows[-1] if highs and lows else 0
+        
+        trs = []
+        for i in range(1, len(closes)):
+            tr = max(
+                highs[i] - lows[i],
+                abs(highs[i] - closes[i-1]),
+                abs(lows[i] - closes[i-1])
+            )
+            trs.append(tr)
+        
+        return sum(trs[-period:]) / period
+    
+    def _calc_adx(self, highs: List[float], lows: List[float], closes: List[float], period: int = 14) -> float:
+        """Упрощённый ADX"""
+        if len(closes) < period + 1:
+            return 25
+        
+        # Рассчитываем DM+ и DM-
+        dm_plus = []
+        dm_minus = []
+        
+        for i in range(1, len(closes)):
+            up_move = highs[i] - highs[i-1]
+            down_move = lows[i-1] - lows[i]
+            
+            if up_move > down_move and up_move > 0:
+                dm_plus.append(up_move)
+            else:
+                dm_plus.append(0)
+            
+            if down_move > up_move and down_move > 0:
+                dm_minus.append(down_move)
+            else:
+                dm_minus.append(0)
+        
+        # ATR
+        atr = self._calc_atr(highs, lows, closes, period)
+        if atr == 0:
+            return 25
+        
+        # DI+ и DI-
+        di_plus = (sum(dm_plus[-period:]) / period / atr) * 100
+        di_minus = (sum(dm_minus[-period:]) / period / atr) * 100
+        
+        # DX и ADX
+        di_sum = di_plus + di_minus
+        if di_sum == 0:
+            return 25
+        
+        dx = abs(di_plus - di_minus) / di_sum * 100
+        
+        return min(max(dx, 0), 100)
+    
+    def _calc_bollinger(self, closes: List[float], period: int = 20, std_dev: float = 2.0) -> Tuple[float, float, float]:
+        """Рассчитать Bollinger Bands"""
+        if len(closes) < period:
+            current = closes[-1] if closes else 0
+            return current * 1.02, current, current * 0.98
+        
+        sma = sum(closes[-period:]) / period
+        variance = sum((x - sma) ** 2 for x in closes[-period:]) / period
+        std = variance ** 0.5
+        
+        upper = sma + (std * std_dev)
+        lower = sma - (std * std_dev)
+        
+        return upper, sma, lower
+    
+    def _find_swing_points(self, highs: List[float], lows: List[float], lookback: int = 5) -> Tuple[float, float]:
+        """Найти Swing High и Swing Low"""
+        if len(highs) < lookback * 2 or len(lows) < lookback * 2:
+            return highs[-1] if highs else 0, lows[-1] if lows else 0
+        
+        swing_high = max(highs[-lookback*4:-lookback]) if len(highs) > lookback*4 else max(highs[-lookback:])
+        swing_low = min(lows[-lookback*4:-lookback]) if len(lows) > lookback*4 else min(lows[-lookback:])
+        
+        return swing_high, swing_low
+    
+    def get_stats(self) -> Dict[str, Any]:
+        """Получить статистику работы адаптера"""
+        return {
+            **self.stats,
+            "signal_rate": self.stats["signals_generated"] / max(1, self.stats["total_analyses"]),
+            "error_rate": self.stats["module_errors"] / max(1, self.stats["total_analyses"]),
+            "fallback_rate": self.stats["fallback_used"] / max(1, self.stats["total_analyses"])
+        }
