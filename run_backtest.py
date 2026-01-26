@@ -154,7 +154,7 @@ async def run_multi_symbol(
     **kwargs
 ):
     """
-    Бэктест нескольких символов
+    Бэктест нескольких символов с общей статистикой
     
     Args:
         symbols: Список символов
@@ -162,22 +162,48 @@ async def run_multi_symbol(
         **kwargs: Параметры для backtester
     """
     results = []
+    total_trades = 0
+    total_wins = 0
+    total_pnl = 0.0
     
     for symbol in symbols:
         print(f"\n{'='*70}")
         print(f"🔄 Запуск бэктеста: {symbol}")
         print('='*70)
         
-        result = await run_backtest(symbol, year, **kwargs)
+        # Отключаем verbose для мульти-теста
+        kwargs_copy = kwargs.copy()
+        kwargs_copy["verbose"] = False
+        result = await run_backtest(symbol, year, **kwargs_copy)
         if result:
-            results.append(result)
+            results.append((symbol, result))
+            total_trades += result.total_trades
+            total_wins += result.wins
+            total_pnl += result.total_pnl_percent
         
         await asyncio.sleep(1)  # Пауза между символами
     
-    # Сравнение результатов
+    # Общая статистика
+    print("\n" + "="*70)
+    print("📊 ОБЩАЯ СТАТИСТИКА ПО ВСЕМ СИМВОЛАМ")
+    print("="*70)
+    
+    for symbol, result in results:
+        wr_emoji = "🟢" if result.win_rate >= 55 else "🟡" if result.win_rate >= 45 else "🔴"
+        pnl_emoji = "🟢" if result.total_pnl_percent > 0 else "🔴"
+        print(f"{symbol:>5}: {result.total_trades:3d} сделок | {wr_emoji} {result.win_rate:5.1f}% WR | {pnl_emoji} {result.total_pnl_percent:+7.2f}% PnL")
+    
+    print("-"*70)
+    overall_wr = (total_wins / total_trades * 100) if total_trades > 0 else 0
+    wr_emoji = "🟢" if overall_wr >= 55 else "🟡" if overall_wr >= 45 else "🔴"
+    pnl_emoji = "🟢" if total_pnl > 0 else "🔴"
+    print(f"{'ИТОГО':>5}: {total_trades:3d} сделок | {wr_emoji} {overall_wr:5.1f}% WR | {pnl_emoji} {total_pnl:+7.2f}% PnL")
+    print("="*70)
+    
+    # Сравнение результатов через reporter
     if len(results) > 1:
         reporter = BacktestReporter()
-        reporter.compare_results(results)
+        reporter.compare_results([r for _, r in results])
     
     return results
 
@@ -257,8 +283,8 @@ def main():
     parser.add_argument(
         "--min-score",
         type=int,
-        default=35,
-        help="Минимальный score для входа (по умолчанию: 35)"
+        default=30,
+        help="Минимальный score для входа (по умолчанию: 30)"
     )
     
     parser.add_argument(
@@ -271,29 +297,35 @@ def main():
     parser.add_argument(
         "--min-confidence",
         type=float,
-        default=0.5,
-        help="Минимальная уверенность (по умолчанию: 0.5)"
+        default=0.4,
+        help="Минимальная уверенность (по умолчанию: 0.4)"
     )
     
     parser.add_argument(
         "--cooldown",
         type=int,
-        default=6,
-        help="Минимум свечей между сделками (по умолчанию: 6)"
+        default=4,
+        help="Минимум свечей между сделками (по умолчанию: 4)"
     )
     
     parser.add_argument(
         "--sl-atr",
         type=float,
-        default=2.0,
-        help="Множитель ATR для Stop Loss (по умолчанию: 2.0)"
+        default=1.5,
+        help="Множитель ATR для Stop Loss (по умолчанию: 1.5)"
     )
     
     parser.add_argument(
         "--tp-atr",
         type=float,
-        default=4.0,
-        help="Множитель ATR для Take Profit (по умолчанию: 4.0)"
+        default=3.0,
+        help="Множитель ATR для Take Profit (по умолчанию: 3.0)"
+    )
+    
+    parser.add_argument(
+        "--multi",
+        action="store_true",
+        help="Тест на BTC, ETH, SOL одновременно"
     )
     
     # Brain параметры
@@ -382,7 +414,11 @@ def main():
     }
     
     # Запуск
-    if args.symbols:
+    if args.multi:
+        # Тест на BTC, ETH, SOL
+        symbols = ["BTC", "ETH", "SOL"]
+        asyncio.run(run_multi_symbol(symbols, args.year, **kwargs))
+    elif args.symbols:
         # Несколько символов
         symbols = [s.strip().upper() for s in args.symbols.split(",")]
         asyncio.run(run_multi_symbol(symbols, args.year, **kwargs))

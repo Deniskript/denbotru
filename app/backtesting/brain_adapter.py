@@ -76,24 +76,24 @@ class BrainAdapter:
         self, 
         data_provider: HistoricalDataProvider,
         symbol: str,
-        min_score: int = 35,
+        min_score: int = 30,
         min_consensus_votes: int = 3,
-        min_confidence: float = 0.5,
-        cooldown_candles: int = 6,
-        sl_atr_multiplier: float = 2.0,
-        tp_atr_multiplier: float = 4.0,
+        min_confidence: float = 0.4,
+        cooldown_candles: int = 4,
+        sl_atr_multiplier: float = 1.5,
+        tp_atr_multiplier: float = 3.0,
         use_real_modules: bool = True
     ):
         """
         Args:
             data_provider: Провайдер исторических данных
             symbol: Символ для торговли
-            min_score: Минимальный score для сигнала (по умолчанию 35)
+            min_score: Минимальный score для сигнала (по умолчанию 30)
             min_consensus_votes: Минимум голосов для консенсуса (по умолчанию 3)
-            min_confidence: Минимальная уверенность (по умолчанию 0.5)
-            cooldown_candles: Минимум свечей между сделками (по умолчанию 6)
-            sl_atr_multiplier: Множитель ATR для Stop Loss (по умолчанию 2.0)
-            tp_atr_multiplier: Множитель ATR для Take Profit (по умолчанию 4.0)
+            min_confidence: Минимальная уверенность (по умолчанию 0.4)
+            cooldown_candles: Минимум свечей между сделками (по умолчанию 4)
+            sl_atr_multiplier: Множитель ATR для Stop Loss (по умолчанию 1.5)
+            tp_atr_multiplier: Множитель ATR для Take Profit (по умолчанию 3.0)
             use_real_modules: Использовать реальные модули или fallback
         """
         self.data_provider = data_provider
@@ -110,13 +110,17 @@ class BrainAdapter:
         self.last_signal_index = -100
         
         # Опасные режимы рынка - НЕ торгуем
-        # strong_downtrend добавлен на основе бэктеста (0% Win Rate)
+        # На основе бэктеста 2024:
+        # - strong_downtrend: 0% WR
+        # - downtrend: 0% WR
+        # - strong_uptrend для BTC: 33% WR (покупаем на вершинах)
         self.forbidden_regimes = [
             "choppy",
             "manipulation", 
             "high_volatility",
             "uncertain",
-            "strong_downtrend"  # 0% WR на BTC 2024
+            "strong_downtrend",
+            "downtrend"
         ]
         
         # Инициализируем компоненты
@@ -766,9 +770,9 @@ class BrainAdapter:
                     logger.debug(f"Strategy {strategy.name} error: {e}")
                     strategy_votes[strategy.name] = "NEUTRAL"
         
-        # Если нет стратегий - используем fallback
+        # Если нет стратегий - используем улучшенный fallback с OHLCV данными
         if not strategy_votes:
-            strategy_votes = self._fallback_strategy_votes(tech_result)
+            strategy_votes = self._improved_strategy_votes(ohlcv, current_price, tech_result)
         
         # Определяем консенсус
         long_votes = sum(1 for v in strategy_votes.values() if v == "LONG")
@@ -802,15 +806,261 @@ class BrainAdapter:
         
         return strategy_votes, consensus_type, consensus_direction
     
-    def _fallback_strategy_votes(self, tech_result: Dict) -> Dict[str, str]:
+    def _improved_strategy_votes(self, ohlcv: Dict, current_price: float, tech_result: Dict) -> Dict[str, str]:
         """
-        Fallback голосование на основе технических данных
+        Улучшенные стратегии с более точными сигналами
         
         Args:
+            ohlcv: OHLCV данные
+            current_price: Текущая цена
             tech_result: Результат технического анализа
             
         Returns:
-            Dict с голосами
+            Dict с голосами стратегий
+        """
+        closes = ohlcv["closes"]
+        highs = ohlcv["highs"]
+        lows = ohlcv["lows"]
+        volumes = ohlcv["volumes"]
+        
+        votes = {}
+        
+        # 1. SCALPING STRATEGY - быстрые сделки на RSI + BB
+        votes["Scalping"] = self._scalping_strategy(closes, highs, lows, volumes, current_price)
+        
+        # 2. SWING STRATEGY - среднесрочные по тренду
+        votes["Swing"] = self._swing_strategy(closes, highs, lows, volumes, current_price)
+        
+        # 3. SMART MONEY STRATEGY - зоны накопления/распределения
+        votes["SmartMoney"] = self._smart_money_strategy(closes, highs, lows, volumes, current_price)
+        
+        # 4. DIVERGENCE STRATEGY - дивергенции RSI
+        votes["Divergence"] = self._divergence_strategy(closes, highs, lows, current_price)
+        
+        # 5. TREND FOLLOWING - следование за трендом
+        votes["TrendFollowing"] = self._trend_following_strategy(closes, current_price)
+        
+        return votes
+    
+    def _scalping_strategy(self, closes: List[float], highs: List[float], 
+                           lows: List[float], volumes: List[float], price: float) -> str:
+        """
+        Scalping - быстрые сделки на перепроданности/перекупленности
+        Использует RSI, Bollinger Bands и EMA
+        """
+        if len(closes) < 30:
+            return "NEUTRAL"
+        
+        rsi_7 = self._calc_rsi(closes, 7)  # Короткий RSI для скальпинга
+        rsi_14 = self._calc_rsi(closes, 14)
+        
+        ema_9 = self._calc_ema(closes, 9)
+        ema_21 = self._calc_ema(closes, 21)
+        
+        # Bollinger Bands
+        bb_upper, bb_middle, bb_lower = self._calc_bollinger(closes, 20, 2.0)
+        
+        # Условия LONG
+        long_signals = 0
+        if rsi_7 <= 35:  # Перепроданность
+            long_signals += 1
+        if rsi_14 <= 40:
+            long_signals += 1
+        if price <= bb_lower * 1.01:  # У нижней границы BB
+            long_signals += 1
+        if ema_9 > ema_21:  # Краткосрочный тренд вверх
+            long_signals += 1
+        if price > ema_21:  # Цена выше средней
+            long_signals += 1
+        
+        # Условия SHORT
+        short_signals = 0
+        if rsi_7 >= 65:
+            short_signals += 1
+        if rsi_14 >= 60:
+            short_signals += 1
+        if price >= bb_upper * 0.99:
+            short_signals += 1
+        if ema_9 < ema_21:
+            short_signals += 1
+        if price < ema_21:
+            short_signals += 1
+        
+        if long_signals >= 3:
+            return "LONG"
+        elif short_signals >= 3:
+            return "SHORT"
+        return "NEUTRAL"
+    
+    def _swing_strategy(self, closes: List[float], highs: List[float],
+                        lows: List[float], volumes: List[float], price: float) -> str:
+        """
+        Swing - среднесрочные сделки по тренду
+        Использует EMA, MACD, RSI и ADX
+        """
+        if len(closes) < 50:
+            return "NEUTRAL"
+        
+        ema_21 = self._calc_ema(closes, 21)
+        ema_50 = self._calc_ema(closes, 50)
+        ema_200 = self._calc_ema(closes, 200) if len(closes) >= 200 else ema_50
+        
+        macd, signal, histogram = self._calc_macd(closes)
+        rsi = self._calc_rsi(closes, 14)
+        adx = self._calc_adx(highs, lows, closes, 14)
+        
+        # Сильный тренд + подтверждение
+        long_signals = 0
+        if price > ema_200:  # Бычий рынок
+            long_signals += 1
+        if ema_21 > ema_50:  # Бычий тренд
+            long_signals += 1
+        if histogram > 0:  # MACD бычий
+            long_signals += 1
+        if 35 <= rsi <= 65:  # RSI в здоровой зоне
+            long_signals += 1
+        if adx > 20:  # Есть тренд
+            long_signals += 1
+        
+        short_signals = 0
+        if price < ema_200:
+            short_signals += 1
+        if ema_21 < ema_50:
+            short_signals += 1
+        if histogram < 0:
+            short_signals += 1
+        if 35 <= rsi <= 65:
+            short_signals += 1
+        if adx > 20:
+            short_signals += 1
+        
+        if long_signals >= 4:
+            return "LONG"
+        elif short_signals >= 4:
+            return "SHORT"
+        return "NEUTRAL"
+    
+    def _smart_money_strategy(self, closes: List[float], highs: List[float],
+                              lows: List[float], volumes: List[float], price: float) -> str:
+        """
+        Smart Money - ищем зоны накопления/распределения
+        Использует Premium/Discount zones и Volume
+        """
+        if len(closes) < 30:
+            return "NEUTRAL"
+        
+        # Ищем уровни поддержки/сопротивления за последние 20 свечей
+        recent_high = max(highs[-20:])
+        recent_low = min(lows[-20:])
+        range_size = recent_high - recent_low
+        
+        if range_size == 0:
+            return "NEUTRAL"
+        
+        # Premium/Discount zones
+        midpoint = (recent_high + recent_low) / 2
+        discount_zone = recent_low + range_size * 0.3  # Нижние 30%
+        premium_zone = recent_high - range_size * 0.3  # Верхние 30%
+        
+        # Объём
+        avg_volume = sum(volumes[-20:]) / 20
+        current_volume = volumes[-1] if volumes else 0
+        volume_spike = current_volume > avg_volume * 1.3
+        
+        # EMA для контекста
+        ema_50 = self._calc_ema(closes, 50)
+        
+        # LONG: цена в зоне дисконта + (тренд вверх или объём)
+        if price <= discount_zone:
+            if price > ema_50:
+                return "LONG"
+            if volume_spike:
+                return "LONG"
+        
+        # SHORT: цена в премиум зоне + (тренд вниз или объём)
+        if price >= premium_zone:
+            if price < ema_50:
+                return "SHORT"
+            if volume_spike:
+                return "SHORT"
+        
+        return "NEUTRAL"
+    
+    def _divergence_strategy(self, closes: List[float], highs: List[float],
+                             lows: List[float], price: float) -> str:
+        """
+        Divergence - ищем расхождения цены и RSI
+        """
+        if len(closes) < 30:
+            return "NEUTRAL"
+        
+        # Рассчитываем RSI за последние 20 свечей
+        rsi_values = []
+        for i in range(max(14, len(closes)-20), len(closes)):
+            rsi_values.append(self._calc_rsi(closes[:i+1], 14))
+        
+        if len(rsi_values) < 10:
+            return "NEUTRAL"
+        
+        price_values = closes[-len(rsi_values):]
+        current_rsi = rsi_values[-1]
+        
+        # Бычья дивергенция: цена делает новый лоу, RSI - нет
+        price_making_lower_low = price_values[-1] <= min(price_values[:-3])
+        rsi_higher_than_previous_low = current_rsi > min(rsi_values[:-3])
+        
+        if price_making_lower_low and rsi_higher_than_previous_low and current_rsi < 45:
+            return "LONG"
+        
+        # Медвежья дивергенция: цена делает новый хай, RSI - нет
+        price_making_higher_high = price_values[-1] >= max(price_values[:-3])
+        rsi_lower_than_previous_high = current_rsi < max(rsi_values[:-3])
+        
+        if price_making_higher_high and rsi_lower_than_previous_high and current_rsi > 55:
+            return "SHORT"
+        
+        return "NEUTRAL"
+    
+    def _trend_following_strategy(self, closes: List[float], price: float) -> str:
+        """
+        Trend Following - следуем за трендом (заменяет Hold)
+        Использует стек EMA для определения сильного тренда
+        """
+        if len(closes) < 100:
+            return "NEUTRAL"
+        
+        ema_20 = self._calc_ema(closes, 20)
+        ema_50 = self._calc_ema(closes, 50)
+        ema_100 = self._calc_ema(closes, 100)
+        ema_200 = self._calc_ema(closes, 200) if len(closes) >= 200 else ema_100
+        
+        # Все EMA выстроены бычьи (Golden Cross setup)
+        if ema_20 > ema_50 > ema_100:
+            if price > ema_20:  # Цена выше всех EMA
+                return "LONG"
+        
+        # Все EMA выстроены медвежьи (Death Cross setup)
+        if ema_20 < ema_50 < ema_100:
+            if price < ema_20:
+                return "SHORT"
+        
+        return "NEUTRAL"
+    
+    def _calc_bollinger(self, closes: List[float], period: int = 20, std_mult: float = 2.0) -> Tuple[float, float, float]:
+        """Bollinger Bands"""
+        if len(closes) < period:
+            return closes[-1], closes[-1], closes[-1]
+        
+        sma = sum(closes[-period:]) / period
+        variance = sum((x - sma) ** 2 for x in closes[-period:]) / period
+        std = variance ** 0.5
+        
+        return sma + std * std_mult, sma, sma - std * std_mult
+    
+    # Сохраняем старый метод для обратной совместимости
+    def _fallback_strategy_votes(self, tech_result: Dict) -> Dict[str, str]:
+        """
+        Старый fallback (deprecated) - используйте _improved_strategy_votes
         """
         score = tech_result.get("score", 0)
         tech_data = tech_result.get("data", {})
@@ -818,49 +1068,43 @@ class BrainAdapter:
         rsi = tech_data.get("rsi_14", tech_data.get("rsi", 50))
         ema_21 = tech_data.get("ema_21", tech_data.get("ema_short", 0))
         ema_50 = tech_data.get("ema_50", tech_data.get("ema_medium", 0))
-        macd_hist = tech_data.get("macd_histogram", 0)
         
         votes = {}
         
-        # ScalpingStrategy - RSI based
-        if rsi < 30:
-            votes["ScalpingStrategy"] = "LONG"
-        elif rsi > 70:
-            votes["ScalpingStrategy"] = "SHORT"
+        if rsi < 35:
+            votes["Scalping"] = "LONG"
+        elif rsi > 65:
+            votes["Scalping"] = "SHORT"
         else:
-            votes["ScalpingStrategy"] = "NEUTRAL"
+            votes["Scalping"] = "NEUTRAL"
         
-        # SwingStrategy - EMA trend
-        if ema_21 > ema_50 and score > 20:
-            votes["SwingStrategy"] = "LONG"
-        elif ema_21 < ema_50 and score < -20:
-            votes["SwingStrategy"] = "SHORT"
+        if ema_21 > ema_50 and score > 15:
+            votes["Swing"] = "LONG"
+        elif ema_21 < ema_50 and score < -15:
+            votes["Swing"] = "SHORT"
         else:
-            votes["SwingStrategy"] = "NEUTRAL"
+            votes["Swing"] = "NEUTRAL"
         
-        # DivergenceStrategy - MACD + RSI
-        if macd_hist > 0 and rsi < 50:
-            votes["DivergenceStrategy"] = "LONG"
-        elif macd_hist < 0 and rsi > 50:
-            votes["DivergenceStrategy"] = "SHORT"
+        if score > 30:
+            votes["SmartMoney"] = "LONG"
+        elif score < -30:
+            votes["SmartMoney"] = "SHORT"
         else:
-            votes["DivergenceStrategy"] = "NEUTRAL"
+            votes["SmartMoney"] = "NEUTRAL"
         
-        # SmartMoneyStrategy - structure
         if score > 40:
-            votes["SmartMoneyStrategy"] = "LONG"
+            votes["Divergence"] = "LONG"
         elif score < -40:
-            votes["SmartMoneyStrategy"] = "SHORT"
+            votes["Divergence"] = "SHORT"
         else:
-            votes["SmartMoneyStrategy"] = "NEUTRAL"
+            votes["Divergence"] = "NEUTRAL"
         
-        # HoldStrategy - strong trend only
         if score > 50:
-            votes["HoldStrategy"] = "LONG"
+            votes["TrendFollowing"] = "LONG"
         elif score < -50:
-            votes["HoldStrategy"] = "SHORT"
+            votes["TrendFollowing"] = "SHORT"
         else:
-            votes["HoldStrategy"] = "NEUTRAL"
+            votes["TrendFollowing"] = "NEUTRAL"
         
         return votes
     
